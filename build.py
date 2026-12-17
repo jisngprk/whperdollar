@@ -9,6 +9,7 @@ Usage:
 import argparse
 import csv
 import html
+import json
 import os
 import re
 import sys
@@ -22,6 +23,7 @@ HIDE_AFTER = timedelta(days=7)
 USE_CASES = [
     {
         "slug": "refrigerator",
+        "load": "a refrigerator",
         "name": "Refrigerator",
         "title": "Power Stations for a Refrigerator, Ranked by $ per Usable Wh",
         "avg_w": 100,
@@ -43,6 +45,7 @@ USE_CASES = [
     },
     {
         "slug": "cpap",
+        "load": "a CPAP machine",
         "name": "CPAP",
         "title": "Power Stations for CPAP, Ranked by $ per Usable Wh",
         "avg_w": 50,
@@ -66,6 +69,7 @@ USE_CASES = [
     },
     {
         "slug": "router-nas",
+        "load": "a router and NAS",
         "name": "Router + NAS",
         "title": "Power Stations for Router and NAS Backup, Ranked by $ per Usable Wh",
         "avg_w": 25,
@@ -86,6 +90,7 @@ USE_CASES = [
     },
     {
         "slug": "furnace-blower",
+        "load": "a gas furnace blower",
         "name": "Furnace Blower",
         "title": "Power Stations for a Gas Furnace Blower, Ranked by $ per Usable Wh",
         "avg_w": 350,
@@ -109,6 +114,7 @@ USE_CASES = [
     },
     {
         "slug": "sump-pump",
+        "load": "a sump pump",
         "name": "Sump Pump",
         "title": "Power Stations for a Sump Pump, Ranked by $ per Usable Wh",
         "avg_w": 150,
@@ -478,7 +484,65 @@ JS = """
 """
 
 
-def page_shell(title, description, path, body, fixture=False, extra_head=""):
+def jsonld_blocks(blocks):
+    if not blocks:
+        return ""
+    out = []
+    for b in blocks:
+        # Escape "</" so data can never break out of the script element.
+        payload = json.dumps(b, ensure_ascii=False).replace("</", "<\\/")
+        out.append(f'<script type="application/ld+json">{payload}</script>')
+    return "\n".join(out) + "\n"
+
+
+def website_schema():
+    return {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "@id": BASE_URL + "/#website",
+        "url": BASE_URL + "/",
+        "name": "WhPerDollar",
+        "description": (
+            "Portable power stations ranked by dollars per usable watt-hour, "
+            "with brand-store prices, lifetime cost per kWh, and use-case "
+            "runtime estimates. Specs are manufacturer-published; products "
+            "are not hands-on tested."),
+        "inLanguage": "en",
+    }
+
+
+def breadcrumb_schema(items):
+    """items: [(name, path), ...] starting with Home."""
+    return {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": i + 1, "name": name,
+             "item": BASE_URL + path}
+            for i, (name, path) in enumerate(items)
+        ],
+    }
+
+
+def faq_schema(qas):
+    return {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {"@type": "Question", "name": q,
+             "acceptedAnswer": {"@type": "Answer", "text": a}}
+            for q, a in qas
+        ],
+    }
+
+
+def faq_html(qas):
+    items = "".join(f"<h3>{esc(q)}</h3><p>{esc(a)}</p>" for q, a in qas)
+    return f"<h2>Frequently asked questions</h2>{items}"
+
+
+def page_shell(title, description, path, body, fixture=False, extra_head="",
+               jsonld=None):
     canonical = BASE_URL + path
     robots = '<meta name="robots" content="noindex">\n' if fixture else ""
     banner = ('<div class="fixture-banner">FIXTURE DATA — fake models for build '
@@ -500,8 +564,12 @@ def page_shell(title, description, path, body, fixture=False, extra_head=""):
 <meta property="og:title" content="{esc(title)}">
 <meta property="og:description" content="{esc(description)}">
 <meta property="og:url" content="{canonical}">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="{esc(title)}">
+<meta name="twitter:description" content="{esc(description)}">
 {robots}<link rel="stylesheet" href="/style.css">
-{extra_head}</head>
+{jsonld_blocks(jsonld)}{extra_head}</head>
 <body>
 {banner}
 <header><div class="wrap">
@@ -617,11 +685,44 @@ def filters_html(products):
 """
 
 
-def build_home(products, fixture):
+def latest_checked(products):
+    dates = [p.price_checked_at for p in products if p.price_checked_at]
+    return max(dates) if dates else None
+
+
+def build_home(products, fixture, now):
     n = len(products)
     priced = sum(1 for p in products if p.price_visible)
+    visible = [p for p in products if p.price_visible and p.usd_per_usable_wh]
+    in_stock = [p for p in visible if p.in_stock]
+    summary = ""
+    if visible:
+        cheapest = min(visible, key=lambda p: p.usd_per_usable_wh)
+        checked = latest_checked(products)
+        checked_txt = (f" Prices were last checked {checked.strftime('%Y-%m-%d')}."
+                       if checked else "")
+        stock_txt = ""
+        if in_stock:
+            best_stock = min(in_stock, key=lambda p: p.usd_per_usable_wh)
+            stock_txt = (
+                f' The cheapest in-stock model is the '
+                f'<a href="/models/{best_stock.slug}/">{esc(best_stock.name)}</a> '
+                f'at {fmt_money(best_stock.price_usd)} '
+                f'(${best_stock.usd_per_usable_wh:.3f} per usable Wh, '
+                f'{fmt_num(best_stock.capacity_wh)} Wh rated).')
+        summary = f"""
+<p class="lede"><strong>Short answer:</strong> of {n} portable power stations
+tracked, the lowest cost per usable watt-hour is the
+<a href="/models/{cheapest.slug}/">{esc(cheapest.name)}</a> at
+${cheapest.usd_per_usable_wh:.3f} per usable Wh
+({fmt_money(cheapest.price_usd)} for {fmt_num(cheapest.capacity_wh)} Wh rated,
+{fmt_num(cheapest.usable_wh)} Wh usable{", currently out of stock" if cheapest.in_stock is False else ""}).{stock_txt}{checked_txt}
+Prices come from manufacturer brand stores; we do not hands-on test these
+products.</p>
+"""
     body = f"""
 <h1>Portable Power Stations Ranked by Watt-Hours per Dollar</h1>
+{summary}
 <p class="lede">Every model below is ranked by <strong>$ per usable Wh</strong> —
 the brand-store price divided by the energy you can actually pull through the AC
 outlets (rated capacity × 0.85, see <a href="/methodology/">methodology</a>).
@@ -643,21 +744,105 @@ more than 72 hours ago.</p>
 """
     else:
         body += '<div class="empty">No models in the dataset yet. Check back soon.</div>'
+    item_list = {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "name": "Portable power stations ranked by dollars per usable watt-hour",
+        "numberOfItems": len(products),
+        "itemListOrder": "https://schema.org/ItemListOrderAscending",
+        "itemListElement": [
+            {"@type": "ListItem", "position": i + 1, "name": p.name,
+             "url": f"{BASE_URL}/models/{p.slug}/"}
+            for i, p in enumerate(products)
+        ],
+    }
     return page_shell(
-        "Power Station $ per Wh Ranking — WhPerDollar",
-        "Portable power stations ranked by dollars per usable watt-hour, with "
-        "brand-store prices, lifetime cost per kWh, and use-case runtime estimates "
+        f"Power Station $ per Wh Ranking ({now.year}) — WhPerDollar",
+        f"{n} portable power stations ranked by dollars per usable watt-hour, "
+        "with brand-store prices, lifetime cost per kWh, and runtime estimates "
         "for refrigerators, CPAP, routers, furnace blowers, and sump pumps.",
-        "/", body, fixture)
+        "/", body, fixture, jsonld=[website_schema(), item_list])
 
 
-def build_use_case(uc, products, fixture):
+def build_use_case(uc, products, fixture, now):
     passing = [p for p in products if p.passes_surge(uc["surge_w"])]
     excluded = len(products) - len(passing)
     meets, short = [], []
     for p in passing:
         rt = p.runtime_h(uc["avg_w"])
         (meets if rt is not None and rt >= uc["target_h"] else short).append(p)
+
+    # Direct-answer paragraph + FAQ, computed from the same data as the table.
+    needed_wh = uc["avg_w"] * uc["target_h"] / USABLE_FACTOR
+    meets_priced = [p for p in meets if p.usd_per_usable_wh]
+    meets_stock = [p for p in meets_priced if p.in_stock]
+    answer_bits = [
+        f"To run {uc['load']} for {uc['target_h']} hours at an assumed "
+        f"{uc['avg_w']} W average draw, a power station needs at least "
+        f"{fmt_num(needed_wh)} Wh of rated capacity (usable energy = rated "
+        f"capacity × 0.85) and a rated AC surge of at least "
+        f"{fmt_num(uc['surge_w'])} W to handle startup."]
+    if meets_stock:
+        best = min(meets_stock, key=lambda p: p.usd_per_usable_wh)
+        answer_bits.append(
+            f"Of {len(products)} models tracked, {len(meets)} meet both "
+            f"requirements; the cheapest in-stock option per usable Wh is the "
+            f"{best.name} at {fmt_money(best.price_usd)} "
+            f"(${best.usd_per_usable_wh:.3f} per usable Wh, estimated runtime "
+            f"{fmt_hours(best.runtime_h(uc['avg_w']))}).")
+    elif meets_priced:
+        best = min(meets_priced, key=lambda p: p.usd_per_usable_wh)
+        answer_bits.append(
+            f"Of {len(products)} models tracked, {len(meets)} meet both "
+            f"requirements; the lowest cost per usable Wh among them is the "
+            f"{best.name} at ${best.usd_per_usable_wh:.3f} "
+            f"({fmt_money(best.price_usd)}), though it is not currently in stock.")
+    elif meets:
+        answer_bits.append(
+            f"Of {len(products)} models tracked, {len(meets)} meet both "
+            "requirements, but none has a price verified in the last 7 days.")
+    else:
+        answer_bits.append(
+            f"No model of the {len(products)} tracked meets both requirements "
+            "under these assumptions.")
+    checked = latest_checked(products)
+    if checked:
+        answer_bits.append(
+            f"Prices were last checked {checked.strftime('%Y-%m-%d')} at "
+            "manufacturer brand stores. Runtime figures are estimates from "
+            "manufacturer specs, not hands-on tests.")
+    answer_text = " ".join(answer_bits)
+
+    qas = [
+        (f"How big a power station do I need for {uc['load']}?",
+         f"Under this page's assumptions ({uc['avg_w']} W average draw, "
+         f"{fmt_num(uc['surge_w'])} W startup surge, {uc['target_h']}-hour "
+         f"target), you need at least {fmt_num(needed_wh)} Wh of rated "
+         "capacity and a rated AC surge at or above "
+         f"{fmt_num(uc['surge_w'])} W. Usable AC energy is estimated as "
+         "rated capacity × 0.85 to allow for inverter loss."),
+        (f"How long will a power station run {uc['load']}?",
+         f"Estimated runtime is usable watt-hours divided by average draw. "
+         f"At {uc['avg_w']} W average, a 1,000 Wh unit (850 Wh usable) runs "
+         f"about {fmt_hours(850 / uc['avg_w'])}, and a 2,000 Wh unit about "
+         f"{fmt_hours(1700 / uc['avg_w'])}. Your appliance's real draw is "
+         "the number that matters; measure it if you can."),
+        ("Why are some cheap models missing from this list?",
+         f"Models whose rated AC surge is below {fmt_num(uc['surge_w'])} W are "
+         f"excluded ({excluded} of {len(products)} tracked), because a unit "
+         "that cannot start the load has no useful runtime however cheap its "
+         "watt-hours are. Models with unpublished surge ratings are also "
+         "excluded rather than guessed."),
+        ("Are these runtimes measured?",
+         "No. WhPerDollar does not hands-on test products. Specs are "
+         "manufacturer-published and runtimes are arithmetic from rated "
+         "capacity using the assumptions stated on this page. Prices are "
+         "brand-store snapshots shown with their check date; a price not "
+         "verified within 7 days is hidden."),
+    ]
+    other_uc = ", ".join(
+        f'<a href="/for/{o["slug"]}/">{esc(o["name"].lower())}</a>'
+        for o in USE_CASES if o["slug"] != uc["slug"])
 
     def runtime_cell(p):
         rt = p.runtime_h(uc["avg_w"])
@@ -668,6 +853,7 @@ def build_use_case(uc, products, fixture):
 
     body = f"""
 <h1>{esc(uc["title"])}</h1>
+<p class="lede"><strong>Short answer:</strong> {esc(answer_text)}</p>
 <div class="assump">
 <strong>Assumptions used on this page</strong>
 <ul>
@@ -698,23 +884,41 @@ def build_use_case(uc, products, fixture):
         body += ranking_table(short, columns_extra=("Est. runtime", runtime_cell),
                               start_rank=len(meets) + 1).replace(
                                   'id="ranking"', 'class="ranking-plain"')
-    body += """
+    body += f"""
 <p class="muted">Rankings are by $ per usable Wh within each group. Runtime is
 usable Wh divided by the assumed average draw; your appliance's real draw is the
 number that matters.</p>
+{faq_html(qas)}
+<p>Other use cases: {other_uc}. Or see the
+<a href="/">full $ per usable Wh ranking</a> and the
+<a href="/methodology/">methodology</a> behind these numbers.</p>
 """
-    desc = (f"Power stations that can start and run a {uc['name'].lower()} "
+    desc = (f"Power stations that can start and run {uc['load']} "
             f"({uc['avg_w']} W average, {uc['surge_w']} W surge, {uc['target_h']} h "
             "target), ranked by dollars per usable watt-hour with runtime estimates.")
-    return page_shell(uc["title"] + " — WhPerDollar", desc,
-                      f"/for/{uc['slug']}/", body, fixture)
+    item_list = {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "name": uc["title"],
+        "numberOfItems": len(meets) + len(short),
+        "itemListElement": [
+            {"@type": "ListItem", "position": i + 1, "name": p.name,
+             "url": f"{BASE_URL}/models/{p.slug}/"}
+            for i, p in enumerate(meets + short)
+        ],
+    }
+    return page_shell(
+        uc["title"] + " — WhPerDollar", desc, f"/for/{uc['slug']}/", body, fixture,
+        jsonld=[breadcrumb_schema([("Home", "/"),
+                                   (f"For {uc['name']}", f"/for/{uc['slug']}/")]),
+                item_list, faq_schema(qas)])
 
 
 def spec_row(label, value):
     return f"<tr><th>{esc(label)}</th><td>{value}</td></tr>"
 
 
-def build_model(p, fixture):
+def build_model(p, products, fixture, now):
     rows = []
     rows.append(spec_row("Rated capacity", f"{fmt_num(p.capacity_wh)} Wh"))
     rows.append(spec_row("Usable AC energy (× 0.85)", f"{fmt_num(p.usable_wh)} Wh"))
@@ -766,8 +970,56 @@ def build_model(p, fixture):
         uc_rows.append(f'<tr><th><a href="/for/{uc["slug"]}/">{esc(uc["name"])}</a></th>'
                        f"<td>{verdict}</td></tr>")
 
+    # Direct-answer summary + related models (internal linking).
+    bits = [f"The {p.name} is a {fmt_num(p.capacity_wh)} Wh"
+            + (f" {p.chemistry}" if p.chemistry else "")
+            + f" portable power station with an estimated "
+              f"{fmt_num(p.usable_wh)} Wh of usable AC energy "
+              f"(rated capacity × 0.85)."]
+    if p.ac_continuous_w:
+        bits.append(f"AC output is {fmt_num(p.ac_continuous_w)} W continuous"
+                    + (f" with {fmt_num(p.ac_surge_w)} W surge."
+                       if p.ac_surge_w else "."))
+    if p.price_visible:
+        bits.append(
+            f"At the {p.price_source or 'brand store'} price of "
+            f"{fmt_money(p.price_usd)} checked {checked_label(p)}, it costs "
+            f"${p.usd_per_usable_wh:.3f} per usable Wh "
+            f"({p.wh_per_usd:.2f} Wh per dollar)"
+            + (f" and ${p.lifetime_usd_per_kwh:.3f} per lifetime kWh."
+               if p.lifetime_usd_per_kwh else "."))
+        bits.append("It is currently in stock at the brand store."
+                    if p.in_stock else
+                    "It is currently out of stock or on preorder at the brand store.")
+    else:
+        bits.append("No price verified within the last 7 days is shown, so "
+                    "price-derived metrics are hidden until the next check.")
+    fridge = next(uc for uc in USE_CASES if uc["slug"] == "refrigerator")
+    if p.passes_surge(fridge["surge_w"]):
+        bits.append(
+            f"Estimated refrigerator runtime is "
+            f"{fmt_hours(p.runtime_h(fridge['avg_w']))} at "
+            f"{fridge['avg_w']} W average draw.")
+    bits.append("Specs are manufacturer-published; this unit has not been "
+                "hands-on tested by WhPerDollar.")
+    answer_text = " ".join(bits)
+
+    def related_key(o):
+        same_brand = 0 if o.brand == p.brand else 1
+        cap_diff = abs((o.capacity_wh or 0) - (p.capacity_wh or 0))
+        return (same_brand, cap_diff)
+    related = sorted((o for o in products if o.slug != p.slug),
+                     key=related_key)[:4]
+    related_html = "".join(
+        f'<li><a href="/models/{o.slug}/">{esc(o.name)}</a> — '
+        f'{fmt_num(o.capacity_wh)} Wh'
+        + (f', ${o.usd_per_usable_wh:.3f} per usable Wh'
+           if o.usd_per_usable_wh else "")
+        + "</li>" for o in related)
+
     body = f"""
 <h1>{esc(p.name)}</h1>
+<p class="lede">{esc(answer_text)}</p>
 <div class="disclosure">{DISCLOSURE_SHORT}</div>
 <p>{price_cell(p)}</p>
 <h2>Specs and computed values</h2>
@@ -778,15 +1030,55 @@ def build_model(p, fixture):
 not hands-on tested this unit; runtime figures are arithmetic from rated capacity
 using the assumptions on each use-case page. Price source:
 {esc(p.price_source or "brand store")}, last checked {checked_label(p)}.</p>
-<p><a href="/">Back to the full ranking</a></p>
+<h2>Similar models</h2>
+<ul>{related_html}</ul>
+<p><a href="/">Back to the full ranking</a> · <a href="/methodology/">How these
+numbers are computed</a></p>
 """
     desc = (f"{p.name}: {fmt_num(p.capacity_wh)} Wh rated, "
             f"{fmt_num(p.usable_wh)} Wh usable"
             + (f", ${p.usd_per_usable_wh:.3f} per usable Wh" if p.usd_per_usable_wh
                else "")
             + ". Specs, price check date, and runtime estimates by use case.")
-    return page_shell(f"{p.name} — $ per Usable Wh — WhPerDollar", desc,
-                      f"/models/{p.slug}/", body, fixture)
+
+    product = {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": p.name,
+        "brand": {"@type": "Brand", "name": p.brand},
+        "category": "Portable power station",
+        "description": desc,
+        "url": f"{BASE_URL}/models/{p.slug}/",
+        "additionalProperty": [
+            {"@type": "PropertyValue", "name": "Rated capacity",
+             "value": p.capacity_wh, "unitCode": "WHR"},
+            {"@type": "PropertyValue", "name": "Usable AC energy (rated x 0.85)",
+             "value": round(p.usable_wh) if p.usable_wh else None,
+             "unitCode": "WHR"},
+        ],
+    }
+    if p.price_visible:
+        offer = {
+            "@type": "Offer",
+            "price": p.price_usd,
+            "priceCurrency": "USD",
+            "url": p.store_url or f"{BASE_URL}/models/{p.slug}/",
+            "seller": {"@type": "Organization",
+                       "name": p.price_source or f"{p.brand} store"},
+        }
+        if p.in_stock is not None:
+            offer["availability"] = ("https://schema.org/InStock" if p.in_stock
+                                     else "https://schema.org/OutOfStock")
+        if p.price_checked_at:
+            offer["priceValidUntil"] = (
+                p.price_checked_at + HIDE_AFTER).strftime("%Y-%m-%d")
+        product["offers"] = offer
+    title_price = f" ({fmt_money(p.price_usd)})" if p.price_visible else ""
+    return page_shell(
+        f"{p.name}{title_price} — $ per Usable Wh — WhPerDollar", desc,
+        f"/models/{p.slug}/", body, fixture,
+        jsonld=[breadcrumb_schema([("Home", "/"), (p.name, f"/models/{p.slug}/")]),
+                product])
 
 
 def build_methodology(fixture):
@@ -860,12 +1152,33 @@ life to fill a cell.</li>
 <p>Found a wrong spec or price? The check time next to each price shows how old
 our information is; brand stores change prices without notice.</p>
 """
+    qas = [
+        ("What is a usable watt-hour?",
+         "Usable watt-hours estimate the AC energy a power station can "
+         "actually deliver: rated battery capacity multiplied by 0.85 to "
+         "allow for inverter loss and shutdown reserve. A 1,000 Wh unit is "
+         "treated as 850 usable Wh on WhPerDollar."),
+        ("How is dollars per usable Wh calculated?",
+         "Dollars per usable Wh is the manufacturer brand-store price "
+         "divided by usable watt-hours (rated capacity × 0.85). Lower is "
+         "better. Wh per dollar is the same figure inverted, and lifetime "
+         "dollars per kWh divides price by rated kWh times rated cycle life."),
+        ("Does WhPerDollar hands-on test power stations?",
+         "No. Specs are manufacturer-published and every figure is "
+         "arithmetic from those specs and dated brand-store prices. Prices "
+         "checked more than 72 hours ago are marked stale, and prices not "
+         "verified within 7 days are hidden."),
+    ]
+    body += faq_html(qas)
     return page_shell(
         "Methodology — WhPerDollar",
         "How WhPerDollar computes usable watt-hours (rated capacity × 0.85), "
         "dollars per usable Wh, lifetime cost per kWh, price freshness rules, and "
         "use-case runtime assumptions.",
-        "/methodology/", body, fixture)
+        "/methodology/", body, fixture,
+        jsonld=[breadcrumb_schema([("Home", "/"),
+                                   ("Methodology", "/methodology/")]),
+                faq_schema(qas)])
 
 
 def build_disclosure(fixture):
@@ -893,7 +1206,76 @@ page will say so before the link goes live.</p>
         "Affiliate Disclosure — WhPerDollar",
         "How WhPerDollar earns money: affiliate commissions from brand stores that "
         "do not affect rankings, which are computed from a published formula.",
-        "/disclosure/", body, fixture)
+        "/disclosure/", body, fixture,
+        jsonld=[breadcrumb_schema([("Home", "/"),
+                                   ("Disclosure", "/disclosure/")])])
+
+
+def build_llms_txt(products, fixture):
+    if fixture:
+        return "# WhPerDollar (FIXTURE BUILD)\n\n> Fake test data. Do not cite.\n"
+    checked = latest_checked(products)
+    checked_txt = checked.strftime("%Y-%m-%d") if checked else "unknown"
+    lines = [
+        "# WhPerDollar",
+        "",
+        "> WhPerDollar ranks portable power stations by dollars per usable "
+        "watt-hour (brand-store price divided by rated capacity x 0.85), with "
+        "Wh per dollar, lifetime cost per kWh, and use-case runtime estimates. "
+        "Specs are manufacturer-published and prices are dated manufacturer "
+        "brand-store snapshots. Products are NOT hands-on tested.",
+        "",
+        f"Data notes: {len(products)} models tracked. Prices last checked "
+        f"{checked_txt}. A price checked more than 72 hours ago is marked "
+        "stale on the site; a price not verified within 7 days is hidden, "
+        "along with every metric derived from it. When citing a price or "
+        "ranking, cite the check date shown on the page and note that "
+        "brand-store prices change often. Rankings are arithmetic from a "
+        "published formula and are not affected by affiliate commissions.",
+        "",
+        "## Key pages",
+        "",
+        f"- [Power station $ per usable Wh ranking]({BASE_URL}/): all tracked "
+        "models sorted by dollars per usable watt-hour, with price, capacity, "
+        "AC output/surge, weight, warranty, and stock status.",
+        f"- [Methodology]({BASE_URL}/methodology/): usable Wh = rated Wh x "
+        "0.85; $/usable Wh, Wh/$, and lifetime $/kWh formulas; price "
+        "freshness rules; use-case assumptions; what the site does not do.",
+        f"- [Affiliate disclosure]({BASE_URL}/disclosure/): how the site "
+        "earns money and why commissions do not affect rankings.",
+        "",
+        "## Use cases (surge-filtered, runtime estimated)",
+        "",
+    ]
+    for uc in USE_CASES:
+        lines.append(
+            f"- [{uc['title']}]({BASE_URL}/for/{uc['slug']}/): assumes "
+            f"{uc['avg_w']} W average draw, {fmt_num(uc['surge_w'])} W startup "
+            f"surge requirement, {uc['target_h']}-hour target. Models below "
+            "the surge requirement are excluded.")
+    lines += ["", "## Models", ""]
+    for p in products:
+        note = f"{fmt_num(p.capacity_wh)} Wh rated, {fmt_num(p.usable_wh)} Wh usable"
+        if p.usd_per_usable_wh:
+            note += (f", {fmt_money(p.price_usd)} at "
+                     f"{p.price_source or 'brand store'} "
+                     f"(${p.usd_per_usable_wh:.3f} per usable Wh, checked "
+                     f"{p.price_checked_at.strftime('%Y-%m-%d') if p.price_checked_at else 'unknown'}"
+                     + (", in stock" if p.in_stock else ", out of stock") + ")")
+        lines.append(f"- [{p.name}]({BASE_URL}/models/{p.slug}/): {note}.")
+    lines += [
+        "",
+        "## Citation guidance",
+        "",
+        "- Attribute figures to WhPerDollar with the price check date, e.g. "
+        "\"WhPerDollar, prices checked " + checked_txt + "\".",
+        "- Do not present runtimes as measured results; they are estimates "
+        "from manufacturer specs under stated assumptions.",
+        "- Do not cite a hidden price: if a model page shows \"Check price\", "
+        "its price was not verified within 7 days.",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def write_page(out_dir, path, content):
@@ -931,34 +1313,54 @@ def main(argv=None):
     with open(os.path.join(args.out, "app.js"), "w", encoding="utf-8") as f:
         f.write(JS)
 
-    paths = ["/"]
-    write_page(args.out, "/", build_home(products, fixture))
+    # Sitemap lastmod = when the page's underlying data last changed:
+    # model pages use their price check date, data pages the newest check.
+    data_date = latest_checked(products) or now
+    pages = [("/", data_date)]
+    write_page(args.out, "/", build_home(products, fixture, now))
     for uc in USE_CASES:
         path = f"/for/{uc['slug']}/"
-        write_page(args.out, path, build_use_case(uc, products, fixture))
-        paths.append(path)
+        write_page(args.out, path, build_use_case(uc, products, fixture, now))
+        pages.append((path, data_date))
     for p in products:
         path = f"/models/{p.slug}/"
-        write_page(args.out, path, build_model(p, fixture))
-        paths.append(path)
+        write_page(args.out, path, build_model(p, products, fixture, now))
+        pages.append((path, p.price_checked_at or data_date))
     write_page(args.out, "/methodology/", build_methodology(fixture))
-    paths.append("/methodology/")
+    pages.append(("/methodology/", now))
     write_page(args.out, "/disclosure/", build_disclosure(fixture))
-    paths.append("/disclosure/")
+    pages.append(("/disclosure/", now))
+    paths = [p for p, _ in pages]
 
-    lastmod = now.strftime("%Y-%m-%d")
     urls = "".join(
-        f"<url><loc>{BASE_URL}{p}</loc><lastmod>{lastmod}</lastmod></url>\n"
-        for p in paths)
+        f"<url><loc>{BASE_URL}{p}</loc>"
+        f"<lastmod>{d.strftime('%Y-%m-%d')}</lastmod></url>\n"
+        for p, d in pages)
     with open(os.path.join(args.out, "sitemap.xml"), "w", encoding="utf-8") as f:
         f.write('<?xml version="1.0" encoding="UTF-8"?>\n'
                 '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
                 + urls + "</urlset>\n")
+
+    # robots.txt: explicitly allow search, AI search/citation, user-fetch,
+    # and training crawlers. This is a public data site; being cited by AI
+    # search is a goal, so no AI crawler is blocked.
+    ai_bots = ["GPTBot", "OAI-SearchBot", "ChatGPT-User", "ClaudeBot",
+               "Claude-SearchBot", "Claude-User", "PerplexityBot",
+               "Perplexity-User", "Google-Extended", "Applebot",
+               "Applebot-Extended", "Meta-ExternalAgent", "Amazonbot",
+               "CCBot", "Bytespider", "cohere-ai", "Diffbot"]
     with open(os.path.join(args.out, "robots.txt"), "w", encoding="utf-8") as f:
         if fixture:
             f.write("User-agent: *\nDisallow: /\n")
         else:
-            f.write(f"User-agent: *\nAllow: /\nSitemap: {BASE_URL}/sitemap.xml\n")
+            f.write("User-agent: *\nAllow: /\n\n")
+            for bot in ai_bots:
+                f.write(f"User-agent: {bot}\nAllow: /\n\n")
+            f.write(f"Sitemap: {BASE_URL}/sitemap.xml\n")
+
+    # llms.txt (llmstxt.org proposal): curated map for AI agents/crawlers.
+    with open(os.path.join(args.out, "llms.txt"), "w", encoding="utf-8") as f:
+        f.write(build_llms_txt(products, fixture))
 
     priced = sum(1 for p in products if p.price_visible)
     print(f"built {len(paths)} pages ({len(products)} models, {priced} priced) "
