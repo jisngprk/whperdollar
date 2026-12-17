@@ -491,6 +491,7 @@ def page_shell(title, description, path, body, fixture=False, extra_head=""):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="impact-site-verification" value="5e4c48a9-8bf0-4870-bcf7-b83c0d359e5e">
+<meta name="fo-verify" content="a63371e6-df7e-4b55-b4a0-ea5c6bfb82a5">
 <title>{esc(title)}</title>
 <meta name="description" content="{esc(description)}">
 <link rel="canonical" href="{canonical}">
