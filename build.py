@@ -387,6 +387,7 @@ border:1px solid var(--line);border-radius:6px;padding:6px 8px}
 .count{color:var(--muted);font-size:14px;margin:6px 0}
 .table-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:8px}
 table{border-collapse:collapse;width:100%;min-width:920px;font-size:14px}
+caption{text-align:left;font-size:13px;padding:8px 10px}
 th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;
 white-space:nowrap;vertical-align:top}
 th{background:var(--card);font-weight:600}
@@ -542,7 +543,7 @@ def faq_html(qas):
 
 
 def page_shell(title, description, path, body, fixture=False, extra_head="",
-               jsonld=None):
+               jsonld=None, updated_label=None):
     canonical = BASE_URL + path
     robots = '<meta name="robots" content="noindex">\n' if fixture else ""
     banner = ('<div class="fixture-banner">FIXTURE DATA — fake models for build '
@@ -584,12 +585,14 @@ def page_shell(title, description, path, body, fixture=False, extra_head="",
 <main class="wrap">
 {body}
 <footer>
+{f'<p>Last updated: {esc(updated_label)}. Prices are brand-store snapshots; a price not verified within 7 days is hidden.</p>' if updated_label else ''}
 <p>{DISCLOSURE_SHORT}</p>
 <p>Prices are from manufacturer brand stores and are shown with the time they were
 last checked. Prices change often; the store page is the final word. Specs come
 from manufacturer spec sheets. We do not hands-on test these products — see
 <a href="/methodology/">methodology</a>.</p>
-<p>© WhPerDollar · <a href="/sitemap.xml">Sitemap</a></p>
+<p>© WhPerDollar · <a href="/sitemap.xml">Sitemap</a> ·
+<a href="/llms.txt">llms.txt</a> · <a href="/data/products.json">Data (JSON)</a></p>
 </footer>
 </main>
 <script src="/app.js" defer></script>
@@ -598,7 +601,8 @@ from manufacturer spec sheets. We do not hands-on test these products — see
 """
 
 
-def ranking_table(products, columns_extra=None, start_rank=1):
+def ranking_table(products, columns_extra=None, start_rank=1,
+                  caption="Portable power stations ranked by dollars per usable watt-hour"):
     """columns_extra: optional (header, cell_fn) inserted after Model column."""
     headers = ["#", "Model"]
     if columns_extra:
@@ -610,10 +614,10 @@ def ranking_table(products, columns_extra=None, start_rank=1):
     ths = []
     for i, h in enumerate(headers):
         if i == 0:
-            ths.append("<th>#</th>")
+            ths.append('<th scope="col">#</th>')
         else:
             t = "text" if i in text_cols else "num"
-            ths.append(f'<th><button type="button" data-sort="{i}" data-type="{t}">'
+            ths.append(f'<th scope="col"><button type="button" data-sort="{i}" data-type="{t}">'
                        f'{esc(h)} <span class="arrow"></span></button></th>')
     rows = []
     for rank, p in enumerate(products, start=start_rank):
@@ -653,7 +657,9 @@ def ranking_table(products, columns_extra=None, start_rank=1):
             exp = "No"
         cells.append(f'<td data-v="{1 if p.expandable else 0}">{exp}</td>')
         rows.append(f'<tr {data_attrs(p)}>' + "".join(cells) + "</tr>")
-    return ('<div class="table-scroll"><table id="ranking"><thead><tr>'
+    return ('<div class="table-scroll"><table id="ranking">'
+            f'<caption class="muted">{esc(caption)}</caption>'
+            "<thead><tr>"
             + "".join(ths) + "</tr></thead><tbody>"
             + "".join(rows) + "</tbody></table></div>")
 
@@ -756,12 +762,51 @@ more than 72 hours ago.</p>
             for i, p in enumerate(products)
         ],
     }
+    checked = latest_checked(products)
+    dataset = {
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": "WhPerDollar portable power station price and spec dataset",
+        "description": (
+            f"{n} portable power stations with manufacturer-published specs, "
+            "dated manufacturer brand-store prices (USD), usable watt-hours "
+            "(rated capacity x 0.85), dollars per usable Wh, Wh per dollar, "
+            "and lifetime dollars per kWh. Prices are checked weekly; a price "
+            "not verified within 7 days is withheld. Products are not "
+            "hands-on tested."),
+        "url": BASE_URL + "/",
+        "creator": {"@type": "Organization", "name": "WhPerDollar",
+                    "url": BASE_URL + "/"},
+        "isAccessibleForFree": True,
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+        "usageInfo": BASE_URL + "/methodology/",
+        "dateModified": checked.strftime("%Y-%m-%d") if checked else None,
+        "variableMeasured": [
+            "rated capacity (Wh)", "usable AC energy (Wh)",
+            "brand-store price (USD)", "dollars per usable Wh",
+            "Wh per dollar", "lifetime dollars per kWh",
+            "AC continuous output (W)", "AC surge (W)", "weight (lb)",
+            "rated cycle life", "warranty (years)", "stock status",
+            "price checked date",
+        ],
+        "distribution": [{
+            "@type": "DataDownload",
+            "encodingFormat": "application/json",
+            "contentUrl": BASE_URL + "/data/products.json",
+        }, {
+            "@type": "DataDownload",
+            "encodingFormat": "text/markdown",
+            "contentUrl": BASE_URL + "/llms-full.txt",
+        }],
+    }
     return page_shell(
         f"Power Station $ per Wh Ranking ({now.year}) — WhPerDollar",
         f"{n} portable power stations ranked by dollars per usable watt-hour, "
         "with brand-store prices, lifetime cost per kWh, and runtime estimates "
         "for refrigerators, CPAP, routers, furnace blowers, and sump pumps.",
-        "/", body, fixture, jsonld=[website_schema(), item_list])
+        "/", body, fixture, jsonld=[website_schema(), item_list, dataset],
+        updated_label=(f"prices checked {checked.strftime('%Y-%m-%d')}"
+                       if checked else None))
 
 
 def build_use_case(uc, products, fixture, now):
@@ -871,7 +916,12 @@ def build_use_case(uc, products, fixture, now):
     if meets:
         body += (f"<h2>Meets surge and {uc['target_h']}-hour target "
                  f"({len(meets)} models)</h2>")
-        body += ranking_table(meets, columns_extra=("Est. runtime", runtime_cell))
+        body += ranking_table(
+            meets, columns_extra=("Est. runtime", runtime_cell),
+            caption=f"Power stations meeting the {uc['name']} surge requirement "
+                    f"({fmt_num(uc['surge_w'])} W) and {uc['target_h']}-hour "
+                    f"runtime target at {uc['avg_w']} W average draw, ranked "
+                    "by dollars per usable watt-hour")
     else:
         body += (f"<h2>Meets surge and {uc['target_h']}-hour target</h2>"
                  '<div class="empty">No tracked model meets both the surge '
@@ -881,9 +931,13 @@ def build_use_case(uc, products, fixture, now):
                  "<p>These clear the startup surge but run less than the target "
                  "under the stated average draw.</p>")
         # Second table: no id=ranking, so filters/sort JS does not attach.
-        body += ranking_table(short, columns_extra=("Est. runtime", runtime_cell),
-                              start_rank=len(meets) + 1).replace(
-                                  'id="ranking"', 'class="ranking-plain"')
+        body += ranking_table(
+            short, columns_extra=("Est. runtime", runtime_cell),
+            start_rank=len(meets) + 1,
+            caption=f"Power stations meeting the {uc['name']} surge requirement "
+                    f"but running less than {uc['target_h']} hours at "
+                    f"{uc['avg_w']} W average draw").replace(
+                        'id="ranking"', 'class="ranking-plain"')
     body += f"""
 <p class="muted">Rankings are by $ per usable Wh within each group. Runtime is
 usable Wh divided by the assumed average draw; your appliance's real draw is the
@@ -911,11 +965,13 @@ number that matters.</p>
         uc["title"] + " — WhPerDollar", desc, f"/for/{uc['slug']}/", body, fixture,
         jsonld=[breadcrumb_schema([("Home", "/"),
                                    (f"For {uc['name']}", f"/for/{uc['slug']}/")]),
-                item_list, faq_schema(qas)])
+                item_list, faq_schema(qas)],
+        updated_label=(f"prices checked {checked.strftime('%Y-%m-%d')}"
+                       if checked else None))
 
 
 def spec_row(label, value):
-    return f"<tr><th>{esc(label)}</th><td>{value}</td></tr>"
+    return f'<tr><th scope="row">{esc(label)}</th><td>{value}</td></tr>'
 
 
 def build_model(p, products, fixture, now):
@@ -1078,7 +1134,8 @@ numbers are computed</a></p>
         f"{p.name}{title_price} — $ per Usable Wh — WhPerDollar", desc,
         f"/models/{p.slug}/", body, fixture,
         jsonld=[breadcrumb_schema([("Home", "/"), (p.name, f"/models/{p.slug}/")]),
-                product])
+                product],
+        updated_label=f"price checked {checked_label(p)}")
 
 
 def build_methodology(fixture):
@@ -1151,6 +1208,19 @@ life to fill a cell.</li>
 </ul>
 <p>Found a wrong spec or price? The check time next to each price shows how old
 our information is; brand stores change prices without notice.</p>
+
+<h2>Data reuse (CC BY 4.0)</h2>
+<p>The dataset behind this site — model specs, dated brand-store prices, and
+computed metrics — is published as
+<a href="/data/products.json">products.json</a> and
+<a href="/llms-full.txt">llms-full.txt</a> under the
+<a href="https://creativecommons.org/licenses/by/4.0/" rel="license">Creative
+Commons Attribution 4.0 International (CC BY 4.0)</a> license. You may copy,
+redistribute, and build on the data, including commercially, as long as you
+credit WhPerDollar (whperdollar.com) and include the price check date for any
+price you reuse. Prices change often and runtimes are estimates from
+manufacturer specs, not measurements; the attribution should not imply
+endorsement.</p>
 """
     qas = [
         ("What is a usable watt-hour?",
@@ -1265,6 +1335,23 @@ def build_llms_txt(products, fixture):
         lines.append(f"- [{p.name}]({BASE_URL}/models/{p.slug}/): {note}.")
     lines += [
         "",
+        "## Machine-readable data",
+        "",
+        f"- [products.json]({BASE_URL}/data/products.json): full dataset as "
+        "JSON (specs, dated brand-store prices, computed metrics, use-case "
+        "assumptions).",
+        f"- [llms-full.txt]({BASE_URL}/llms-full.txt): full ranking table, "
+        "use-case recommendations, and methodology in Markdown.",
+        "",
+        "## License",
+        "",
+        "The dataset (products.json, llms-full.txt, and the figures on this "
+        "site) is licensed under Creative Commons Attribution 4.0 "
+        "International (CC BY 4.0): "
+        "https://creativecommons.org/licenses/by/4.0/ — reuse is allowed, "
+        "including commercially, with attribution to WhPerDollar "
+        "(whperdollar.com) and the price check date for any price reused.",
+        "",
         "## Citation guidance",
         "",
         "- Attribute figures to WhPerDollar with the price check date, e.g. "
@@ -1273,6 +1360,155 @@ def build_llms_txt(products, fixture):
         "from manufacturer specs under stated assumptions.",
         "- Do not cite a hidden price: if a model page shows \"Check price\", "
         "its price was not verified within 7 days.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def build_products_json(products, fixture, now):
+    checked = latest_checked(products)
+    data = {
+        "name": "WhPerDollar portable power station dataset",
+        "description": (
+            "Portable power stations with manufacturer-published specs, dated "
+            "manufacturer brand-store prices (USD), and computed metrics. "
+            "Usable Wh = rated capacity x 0.85. A price not verified within "
+            "7 days is withheld (price_usd null, price_state 'hidden'). "
+            "Products are not hands-on tested; runtimes are estimates."),
+        "url": BASE_URL + "/",
+        "license": "CC BY 4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "WhPerDollar (whperdollar.com), with price check date",
+        "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "prices_last_checked": checked.strftime("%Y-%m-%d") if checked else None,
+        "update_cadence": "weekly price/stock checks",
+        "fixture": fixture,
+        "use_cases": [
+            {"slug": uc["slug"], "name": uc["name"],
+             "url": f"{BASE_URL}/for/{uc['slug']}/",
+             "assumed_avg_draw_w": uc["avg_w"],
+             "required_surge_w": uc["surge_w"],
+             "target_runtime_h": uc["target_h"]}
+            for uc in USE_CASES
+        ],
+        "products": [],
+    }
+    for rank, p in enumerate(products, start=1):
+        data["products"].append({
+            "rank_by_usd_per_usable_wh": rank,
+            "model_id": p.model_id or p.slug,
+            "brand": p.brand,
+            "model": p.model,
+            "name": p.name,
+            "url": f"{BASE_URL}/models/{p.slug}/",
+            "capacity_wh": p.capacity_wh,
+            "usable_wh": round(p.usable_wh, 1) if p.usable_wh else None,
+            "chemistry": p.chemistry or None,
+            "ac_continuous_w": p.ac_continuous_w,
+            "ac_surge_w": p.ac_surge_w,
+            "solar_input_w": p.solar_input_w,
+            "ac_charge_w": p.ac_charge_w,
+            "expandable": p.expandable,
+            "max_expanded_wh": p.max_expanded_wh,
+            "weight_lb": p.weight_lb,
+            "cycle_life": p.cycle_life,
+            "cycle_life_to_pct": p.cycle_life_to_pct,
+            "warranty_years": p.warranty_years,
+            "ups_switchover_ms": p.ups_switchover_ms,
+            "price_usd": p.price_usd if p.price_visible else None,
+            "price_state": p.price_state,
+            "price_source": p.price_source or None,
+            "price_url": p.price_url or None,
+            "price_checked_at": (p.price_checked_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+                                 if p.price_checked_at else None),
+            "in_stock": p.in_stock,
+            "usd_per_usable_wh": (round(p.usd_per_usable_wh, 4)
+                                  if p.usd_per_usable_wh else None),
+            "wh_per_usd": round(p.wh_per_usd, 3) if p.wh_per_usd else None,
+            "lifetime_usd_per_kwh": (round(p.lifetime_usd_per_kwh, 4)
+                                     if p.lifetime_usd_per_kwh else None),
+            "est_runtime_h": {
+                uc["slug"]: (round(p.runtime_h(uc["avg_w"]), 2)
+                             if p.passes_surge(uc["surge_w"])
+                             and p.runtime_h(uc["avg_w"]) else None)
+                for uc in USE_CASES
+            },
+        })
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def build_llms_full(products, fixture):
+    if fixture:
+        return "# WhPerDollar (FIXTURE BUILD)\n\n> Fake test data. Do not cite.\n"
+    checked = latest_checked(products)
+    checked_txt = checked.strftime("%Y-%m-%d") if checked else "unknown"
+    lines = [
+        "# WhPerDollar — full data",
+        "",
+        "> Portable power stations ranked by dollars per usable watt-hour "
+        "(brand-store price / (rated capacity x 0.85)). Specs are "
+        "manufacturer-published; prices are dated manufacturer brand-store "
+        "snapshots; products are NOT hands-on tested. A price not verified "
+        "within 7 days is withheld.",
+        "",
+        f"Prices last checked: {checked_txt}. License: CC BY 4.0 "
+        "(https://creativecommons.org/licenses/by/4.0/) — attribute "
+        "WhPerDollar (whperdollar.com) with the price check date.",
+        "",
+        "## Ranking (all models, by $ per usable Wh)",
+        "",
+        "| # | Model | Price (USD) | $/usable Wh | Wh/$ | Lifetime $/kWh | "
+        "Capacity (Wh) | Usable (Wh) | AC out (W) | Surge (W) | Weight (lb) | "
+        "Warranty (yr) | In stock | Price checked |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for rank, p in enumerate(products, start=1):
+        def v(x, fmt="{:,.0f}"):
+            return fmt.format(x) if x is not None else "—"
+        lines.append(
+            f"| {rank} | [{p.name}]({BASE_URL}/models/{p.slug}/) | "
+            f"{v(p.price_usd if p.price_visible else None, '${:,.0f}')} | "
+            f"{v(p.usd_per_usable_wh, '${:.3f}')} | {v(p.wh_per_usd, '{:.2f}')} | "
+            f"{v(p.lifetime_usd_per_kwh, '${:.3f}')} | {v(p.capacity_wh)} | "
+            f"{v(p.usable_wh)} | {v(p.ac_continuous_w)} | {v(p.ac_surge_w)} | "
+            f"{v(p.weight_lb, '{:.1f}')} | {v(p.warranty_years)} | "
+            f"{'yes' if p.in_stock else ('no' if p.in_stock is False else '—')} | "
+            f"{p.price_checked_at.strftime('%Y-%m-%d') if p.price_checked_at else '—'} |")
+    lines += ["", "## Use-case recommendations", ""]
+    for uc in USE_CASES:
+        meets = [p for p in products if p.passes_surge(uc["surge_w"])
+                 and (p.runtime_h(uc["avg_w"]) or 0) >= uc["target_h"]]
+        meets_stock = [p for p in meets if p.in_stock and p.usd_per_usable_wh]
+        lines.append(f"### {uc['name']} ({BASE_URL}/for/{uc['slug']}/)")
+        lines.append(
+            f"Assumptions: {uc['avg_w']} W average draw, "
+            f"{fmt_num(uc['surge_w'])} W startup surge required, "
+            f"{uc['target_h']}-hour target, usable Wh = rated x 0.85. "
+            f"{len(meets)} of {len(products)} tracked models meet both surge "
+            "and runtime target.")
+        for p in sorted(meets_stock, key=lambda x: x.usd_per_usable_wh)[:5]:
+            lines.append(
+                f"- {p.name}: {fmt_money(p.price_usd)}, "
+                f"${p.usd_per_usable_wh:.3f} per usable Wh, estimated runtime "
+                f"{fmt_hours(p.runtime_h(uc['avg_w']))} (in stock, price "
+                f"checked {p.price_checked_at.strftime('%Y-%m-%d') if p.price_checked_at else 'unknown'})")
+        lines.append("")
+    lines += [
+        "## Methodology",
+        "",
+        "- Usable Wh = rated Wh x 0.85 (AC inverter loss allowance, same "
+        "factor for every model).",
+        "- $/usable Wh = brand-store price / usable Wh (default ranking, "
+        "lower is better).",
+        "- Wh/$ = rated Wh / price. Lifetime $/kWh = price / ((rated Wh / "
+        "1000) x rated cycle life).",
+        "- Prices: manufacturer brand stores only, shown with source and "
+        "check date; stale after 72 hours, hidden after 7 days.",
+        "- Use cases exclude models whose rated surge is below the "
+        "requirement; runtime = usable Wh / assumed average draw.",
+        "- No hands-on testing, no fake reviews, unknown specs stay blank, "
+        "rankings are not affected by affiliate commissions.",
+        f"- Full methodology: {BASE_URL}/methodology/",
         "",
     ]
     return "\n".join(lines)
@@ -1361,6 +1597,12 @@ def main(argv=None):
     # llms.txt (llmstxt.org proposal): curated map for AI agents/crawlers.
     with open(os.path.join(args.out, "llms.txt"), "w", encoding="utf-8") as f:
         f.write(build_llms_txt(products, fixture))
+    with open(os.path.join(args.out, "llms-full.txt"), "w", encoding="utf-8") as f:
+        f.write(build_llms_full(products, fixture))
+    os.makedirs(os.path.join(args.out, "data"), exist_ok=True)
+    with open(os.path.join(args.out, "data", "products.json"), "w",
+              encoding="utf-8") as f:
+        f.write(build_products_json(products, fixture, now))
 
     priced = sum(1 for p in products if p.price_visible)
     print(f"built {len(paths)} pages ({len(products)} models, {priced} priced) "
