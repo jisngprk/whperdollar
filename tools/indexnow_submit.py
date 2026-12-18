@@ -22,7 +22,9 @@ ENDPOINT = "https://api.indexnow.org/indexnow"
 
 def main():
     dry_run = "--dry-run" in sys.argv
-    with urllib.request.urlopen(SITEMAP, timeout=30) as resp:
+    req = urllib.request.Request(
+        SITEMAP, headers={"User-Agent": "WhPerDollar-IndexNow/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
         xml = resp.read().decode("utf-8")
     urls = re.findall(r"<loc>([^<]+)</loc>", xml)
     if not urls:
