@@ -206,6 +206,12 @@ COMPARISONS = [
     ("ecoflow-delta-3", "anker-solix-c1000-gen2"),
     ("oupes-mega-2-v2", "ecoflow-delta-3-max"),
     ("ecoflow-delta-pro-3", "anker-solix-f3800-plus"),
+    ("bluetti-ac70", "ecoflow-river-2-pro"),
+    ("dji-power-2000", "jackery-explorer-2000-v2"),
+    ("yoshino-b2000-sst", "ecoflow-delta-3-max"),
+    ("bigblue-cellpowa-2500", "oupes-mega-2-v2"),
+    ("natures-generator-lithium-3600", "bluetti-elite-400"),
+    ("pecron-f3000lfp", "fossibot-f3600-pro"),
 ]
 
 
@@ -495,6 +501,35 @@ footer a{color:var(--muted)}
 .empty{border:1px dashed var(--line);border-radius:8px;padding:28px;text-align:center;
 color:var(--muted)}
 code{background:var(--card);padding:1px 5px;border-radius:4px}
+
+/* Mobile: ranking tables become cards (core fields first, no sideways scroll).
+   Desktop table layout above is unchanged. */
+@media (max-width:768px){
+.wrap{padding:0 12px 40px}
+h1{font-size:22px}
+.filters{flex-direction:column;align-items:stretch}
+.filters label{width:100%}
+.filters select,.filters input{width:100%}
+.table-scroll{overflow-x:visible;border:0;border-radius:0}
+table{min-width:0;width:100%}
+table caption{display:block;padding:8px 2px}
+#ranking thead,.ranking-plain thead{position:absolute;left:-9999px;top:-9999px}
+#ranking tbody tr,.ranking-plain tbody tr{display:block;border:1px solid var(--line);
+border-radius:10px;padding:10px 12px;margin:0 0 12px;background:var(--bg)}
+#ranking td,.ranking-plain td{display:flex;justify-content:space-between;align-items:baseline;
+gap:16px;text-align:right;white-space:normal;border-bottom:1px solid var(--line);padding:6px 0}
+#ranking td:last-child,.ranking-plain td:last-child{border-bottom:0}
+#ranking td::before,.ranking-plain td::before{content:attr(data-label);color:var(--muted);
+font-size:12px;font-weight:600;text-align:left;flex:0 0 42%}
+#ranking td[data-label="Rank"],.ranking-plain td[data-label="Rank"]{border-bottom:0;padding-bottom:0}
+#ranking td[data-label="Model"],.ranking-plain td[data-label="Model"]{display:block;text-align:left;
+font-size:17px;padding-top:2px}
+#ranking td[data-label="Model"]::before,.ranking-plain td[data-label="Model"]::before{content:none}
+#ranking td .sub,.ranking-plain td .sub{max-width:none;text-align:right}
+.spec .table-scroll{border:1px solid var(--line);border-radius:8px;overflow-x:auto}
+.spec table{font-size:13px}
+.spec th,.spec td{white-space:normal;word-break:break-word;padding:7px 8px}
+}
 """
 
 JS = """
@@ -695,32 +730,32 @@ def ranking_table(products, columns_extra=None, start_rank=1,
                        f'{esc(h)} <span class="arrow"></span></button></th>')
     rows = []
     for rank, p in enumerate(products, start=start_rank):
-        cells = [f'<td data-v="{rank}">{rank}</td>']
+        cells = [f'<td data-label="Rank" data-v="{rank}">{rank}</td>']
         chem = f'<div class="sub">{esc(p.chemistry)}</div>' if p.chemistry else ""
         cells.append(
-            f'<td data-v="{esc(p.name.lower())}">'
+            f'<td data-label="Model" data-v="{esc(p.name.lower())}">'
             f'<a class="model-name" href="/models/{p.slug}/">{esc(p.name)}</a>{chem}</td>')
         if columns_extra:
             cells.append(columns_extra[1](p))
-        cells.append(f'<td data-v="{sort_value(p.price_usd if p.price_visible else None)}">'
+        cells.append(f'<td data-label="Price (brand store)" data-v="{sort_value(p.price_usd if p.price_visible else None)}">'
                      f'{price_cell(p)}</td>')
-        cells.append(f'<td data-v="{sort_value(p.usd_per_usable_wh)}">'
+        cells.append(f'<td data-label="$ / usable Wh" data-v="{sort_value(p.usd_per_usable_wh)}">'
                      f'{"$" + format(p.usd_per_usable_wh, ".3f") if p.usd_per_usable_wh else "—"}</td>')
-        cells.append(f'<td data-v="{sort_value(p.wh_per_usd)}">'
+        cells.append(f'<td data-label="Wh / $" data-v="{sort_value(p.wh_per_usd)}">'
                      f'{format(p.wh_per_usd, ".2f") if p.wh_per_usd else "—"}</td>')
-        cells.append(f'<td data-v="{sort_value(p.lifetime_usd_per_kwh)}">'
+        cells.append(f'<td data-label="Lifetime $ / kWh" data-v="{sort_value(p.lifetime_usd_per_kwh)}">'
                      f'{"$" + format(p.lifetime_usd_per_kwh, ".3f") if p.lifetime_usd_per_kwh else "—"}</td>')
-        cells.append(f'<td data-v="{sort_value(p.capacity_wh)}">{fmt_num(p.capacity_wh)} Wh</td>')
-        cells.append(f'<td data-v="{sort_value(p.usable_wh)}">{fmt_num(p.usable_wh)} Wh</td>')
+        cells.append(f'<td data-label="Capacity" data-v="{sort_value(p.capacity_wh)}">{fmt_num(p.capacity_wh)} Wh</td>')
+        cells.append(f'<td data-label="Usable Wh" data-v="{sort_value(p.usable_wh)}">{fmt_num(p.usable_wh)} Wh</td>')
         ac = "—"
         if p.ac_continuous_w:
             ac = f"{fmt_num(p.ac_continuous_w)} W"
             if p.ac_surge_w:
                 ac += f'<div class="sub">surge {fmt_num(p.ac_surge_w)} W</div>'
-        cells.append(f'<td data-v="{sort_value(p.ac_continuous_w)}">{ac}</td>')
-        cells.append(f'<td data-v="{sort_value(p.weight_lb)}">'
+        cells.append(f'<td data-label="AC output" data-v="{sort_value(p.ac_continuous_w)}">{ac}</td>')
+        cells.append(f'<td data-label="Weight" data-v="{sort_value(p.weight_lb)}">'
                      f'{fmt_num(p.weight_lb, 1) + " lb" if p.weight_lb else "—"}</td>')
-        cells.append(f'<td data-v="{sort_value(p.warranty_years)}">'
+        cells.append(f'<td data-label="Warranty" data-v="{sort_value(p.warranty_years)}">'
                      f'{fmt_num(p.warranty_years) + " yr" if p.warranty_years else "—"}</td>')
         exp = "—"
         if p.expandable is True:
@@ -729,7 +764,7 @@ def ranking_table(products, columns_extra=None, start_rank=1,
                 exp += f'<div class="sub">to {fmt_num(p.max_expanded_wh)} Wh</div>'
         elif p.expandable is False:
             exp = "No"
-        cells.append(f'<td data-v="{1 if p.expandable else 0}">{exp}</td>')
+        cells.append(f'<td data-label="Expandable" data-v="{1 if p.expandable else 0}">{exp}</td>')
         rows.append(f'<tr {data_attrs(p)}>' + "".join(cells) + "</tr>")
     return ('<div class="table-scroll"><table id="ranking">'
             f'<caption class="muted">{esc(caption)}</caption>'
@@ -983,7 +1018,7 @@ def build_use_case(uc, products, fixture, now):
         rt = p.runtime_h(uc["avg_w"])
         badge = (' <span class="badge ok">meets target</span>'
                  if rt is not None and rt >= uc["target_h"] else "")
-        return (f'<td data-v="{sort_value(rt)}"><strong>{fmt_hours(rt)}</strong>{badge}'
+        return (f'<td data-label="Est. runtime" data-v="{sort_value(rt)}"><strong>{fmt_hours(rt)}</strong>{badge}'
                 f'<div class="sub">at {uc["avg_w"]} W average</div></td>')
 
     body = f"""
