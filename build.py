@@ -16,6 +16,9 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 BASE_URL = "https://whperdollar.com"
+# IndexNow key (public by design: served at /<key>.txt for Bing/Yandex/etc.
+# to verify ownership before accepting URL submissions).
+INDEXNOW_KEY = "154df2a8f5804708ad8c643fd993b19d"
 USABLE_FACTOR = 0.85          # AC inverter efficiency assumption (see methodology page)
 STALE_AFTER = timedelta(hours=72)
 HIDE_AFTER = timedelta(days=7)
@@ -136,7 +139,78 @@ USE_CASES = [
             "for running watts before trusting any table, including this one."
         ),
     },
+    {
+        "slug": "camping",
+        "load": "a campsite setup",
+        "name": "Camping",
+        "title": "Power Stations for Camping, Ranked by $ per Usable Wh",
+        "avg_w": 50,
+        "surge_w": 800,
+        "target_h": 24,
+        "assumption": (
+            "A typical car-camping load is a 12 V fridge cycling at 30-50 W "
+            "average, plus lights, phones, and a fan. We assume 50 W average "
+            "over a full day, an 800 W startup requirement (fridge compressor "
+            "plus small appliances), and a 24-hour target (one night plus the "
+            "next morning without recharging). Weight matters more here than "
+            "at home: the table shows it, and anything over about 40 lb is a "
+            "two-hand carry from the car. Solar input matters too if you stay "
+            "multiple days; check the model page for max solar watts."
+        ),
+        "safety": (
+            "Keep the unit dry and shaded; lithium batteries lose capacity in "
+            "cold and should not be charged below freezing unless the manual "
+            "says otherwise. Never run a fuel generator inside a tent or "
+            "vehicle to recharge one of these."
+        ),
+    },
+    {
+        "slug": "budget-home-backup",
+        "load": "essential home loads on a $1,000 budget",
+        "name": "Home Backup Under $1,000",
+        "title": "Best Power Stations Under $1,000 for Home Backup, Ranked by $ per Usable Wh",
+        "avg_w": 100,
+        "surge_w": 1200,
+        "target_h": 12,
+        "max_price": 1000,
+        "assumption": (
+            "This page applies the refrigerator assumptions (100 W average, "
+            "1,200 W startup surge, 12-hour target) and additionally requires "
+            "a verified brand-store price of $1,000 or less. Models without a "
+            "price verified in the last 7 days are excluded, because a budget "
+            "list built on stale prices is not a budget list. At this budget "
+            "you are covering essentials (fridge, lights, phones, router), "
+            "not whole-home backup: a furnace blower or sump pump usually "
+            "pushes past what these units can start or sustain."
+        ),
+        "safety": (
+            "Runtime estimates are planning numbers, not guarantees. Keep the "
+            "fridge door closed during an outage, and do not rely on these "
+            "estimates for medication storage without a thermometer and a "
+            "backup plan. Never backfeed a house panel through a dryer outlet."
+        ),
+    },
 ]
+
+# Head-to-head comparison pages: (model_id_a, model_id_b). Pairs are chosen
+# for real search intent (same class, rival brands, both priced). Each page
+# is computed from the dataset; pairs missing from the CSV are skipped, so
+# fixture builds simply produce fewer pages. Do not add pairs without a
+# distinct comparison story (programmatic-seo: no thin pages).
+COMPARISONS = [
+    ("ecoflow-delta-3", "jackery-homepower-1000-plus-v2"),
+    ("ecoflow-delta-3-classic", "bluetti-ac180"),
+    ("ecoflow-delta-3-max", "jackery-explorer-2000-v2"),
+    ("ecoflow-delta-3-max", "anker-solix-c2000-gen2"),
+    ("jackery-explorer-2000-v2", "anker-solix-c2000-gen2"),
+    ("ecoflow-delta-3", "anker-solix-c1000-gen2"),
+    ("oupes-mega-2-v2", "ecoflow-delta-3-max"),
+    ("ecoflow-delta-pro-3", "anker-solix-f3800-plus"),
+]
+
+
+def compare_slug(a, b):
+    return f"{a.slug}-vs-{b.slug}"
 
 DISCLOSURE_SHORT = (
     "Disclosure: links to brand stores may be affiliate links. If you buy through "
@@ -750,6 +824,14 @@ more than 72 hours ago.</p>
 """
     else:
         body += '<div class="empty">No models in the dataset yet. Check back soon.</div>'
+    pairs = resolve_comparisons(products)
+    if pairs:
+        compare_links = "".join(
+            f'<li><a href="/compare/{compare_slug(a, b)}/">'
+            f'{esc(a.name)} vs {esc(b.name)}</a></li>' for a, b in pairs)
+        body += (f"<h2>Head-to-head comparisons</h2><ul>{compare_links}</ul>"
+                 '<p>Headline numbers in one place: '
+                 '<a href="/key-figures/">key figures</a>.</p>')
     item_list = {
         "@context": "https://schema.org",
         "@type": "ItemList",
@@ -811,6 +893,9 @@ more than 72 hours ago.</p>
 
 def build_use_case(uc, products, fixture, now):
     passing = [p for p in products if p.passes_surge(uc["surge_w"])]
+    if uc.get("max_price"):
+        passing = [p for p in passing
+                   if p.price_visible and p.price_usd <= uc["max_price"]]
     excluded = len(products) - len(passing)
     meets, short = [], []
     for p in passing:
@@ -874,10 +959,15 @@ def build_use_case(uc, products, fixture, now):
          "the number that matters; measure it if you can."),
         ("Why are some cheap models missing from this list?",
          f"Models whose rated AC surge is below {fmt_num(uc['surge_w'])} W are "
-         f"excluded ({excluded} of {len(products)} tracked), because a unit "
-         "that cannot start the load has no useful runtime however cheap its "
-         "watt-hours are. Models with unpublished surge ratings are also "
-         "excluded rather than guessed."),
+         "excluded, because a unit that cannot start the load has no useful "
+         "runtime however cheap its watt-hours are. Models with unpublished "
+         "surge ratings are also excluded rather than guessed."
+         + (f" This page also requires a verified price of "
+            f"{fmt_money(uc['max_price'])} or less. In total {excluded} of "
+            f"{len(products)} tracked models are excluded."
+            if uc.get("max_price") else
+            f" In total {excluded} of {len(products)} tracked models are "
+            "excluded.")),
         ("Are these runtimes measured?",
          "No. WhPerDollar does not hands-on test products. Specs are "
          "manufacturer-published and runtimes are arithmetic from rated "
@@ -906,6 +996,7 @@ def build_use_case(uc, products, fixture, now):
 <li>Startup surge requirement: <strong>{fmt_num(uc["surge_w"])} W</strong>
 (models with lower rated surge are excluded: {excluded} of {len(products)} tracked)</li>
 <li>Runtime target: <strong>{uc["target_h"]} hours</strong></li>
+{f'<li>Budget cap: <strong>{fmt_money(uc["max_price"])}</strong> verified brand-store price</li>' if uc.get("max_price") else ""}
 <li>Usable energy = rated capacity × 0.85 (AC inverter loss allowance)</li>
 </ul>
 <p>{esc(uc["assumption"])}</p>
@@ -1072,6 +1163,15 @@ def build_model(p, products, fixture, now):
         + (f', ${o.usd_per_usable_wh:.3f} per usable Wh'
            if o.usd_per_usable_wh else "")
         + "</li>" for o in related)
+    my_comparisons = [(a, b) for a, b in resolve_comparisons(products)
+                      if p.slug in (a.slug, b.slug)]
+    compare_html = ""
+    if my_comparisons:
+        items = "".join(
+            f'<li><a href="/compare/{compare_slug(a, b)}/">'
+            f'{esc(a.name)} vs {esc(b.name)}</a></li>'
+            for a, b in my_comparisons)
+        compare_html = f"<h2>Head-to-head comparisons</h2><ul>{items}</ul>"
 
     body = f"""
 <h1>{esc(p.name)}</h1>
@@ -1088,6 +1188,7 @@ using the assumptions on each use-case page. Price source:
 {esc(p.price_source or "brand store")}, last checked {checked_label(p)}.</p>
 <h2>Similar models</h2>
 <ul>{related_html}</ul>
+{compare_html}
 <p><a href="/">Back to the full ranking</a> · <a href="/methodology/">How these
 numbers are computed</a></p>
 """
@@ -1136,6 +1237,420 @@ numbers are computed</a></p>
         jsonld=[breadcrumb_schema([("Home", "/"), (p.name, f"/models/{p.slug}/")]),
                 product],
         updated_label=f"price checked {checked_label(p)}")
+
+
+def resolve_comparisons(products):
+    by_id = {p.model_id: p for p in products}
+    pairs = []
+    for a_id, b_id in COMPARISONS:
+        if a_id in by_id and b_id in by_id:
+            pairs.append((by_id[a_id], by_id[b_id]))
+    return pairs
+
+
+def _winner(a, b, value_fn, lower_better=True):
+    va, vb = value_fn(a), value_fn(b)
+    if va is None or vb is None or va == vb:
+        return None
+    if lower_better:
+        return a if va < vb else b
+    return a if va > vb else b
+
+
+def build_compare(a, b, products, fixture, now):
+    checked = latest_checked([a, b])
+    checked_txt = checked.strftime("%Y-%m-%d") if checked else "unknown"
+    value_winner = _winner(a, b, lambda p: p.usd_per_usable_wh)
+    cap_winner = _winner(a, b, lambda p: p.capacity_wh, lower_better=False)
+    weight_winner = _winner(a, b, lambda p: p.weight_lb)
+    surge_winner = _winner(a, b, lambda p: p.ac_surge_w, lower_better=False)
+    lifetime_winner = _winner(a, b, lambda p: p.lifetime_usd_per_kwh)
+
+    verdict_bits = []
+    if value_winner:
+        loser = b if value_winner is a else a
+        verdict_bits.append(
+            f"On cost per usable watt-hour, the {value_winner.name} wins: "
+            f"${value_winner.usd_per_usable_wh:.3f} per usable Wh "
+            f"({fmt_money(value_winner.price_usd)} for "
+            f"{fmt_num(value_winner.capacity_wh)} Wh rated) against "
+            f"${loser.usd_per_usable_wh:.3f} for the {loser.name} "
+            f"({fmt_money(loser.price_usd)} for "
+            f"{fmt_num(loser.capacity_wh)} Wh rated), brand-store prices "
+            f"checked {checked_txt}.")
+    else:
+        verdict_bits.append(
+            "Neither model has a price verified in the last 7 days, so no "
+            "cost-per-Wh verdict is shown; check both store pages.")
+    if cap_winner:
+        other = b if cap_winner is a else a
+        verdict_bits.append(
+            f"The {cap_winner.name} carries more energy "
+            f"({fmt_num(cap_winner.capacity_wh)} Wh rated, "
+            f"{fmt_num(cap_winner.usable_wh)} Wh usable) than the "
+            f"{other.name} ({fmt_num(other.capacity_wh)} Wh rated, "
+            f"{fmt_num(other.usable_wh)} Wh usable), so it runs any given "
+            "load proportionally longer.")
+    if weight_winner:
+        verdict_bits.append(
+            f"The {weight_winner.name} is lighter at "
+            f"{fmt_num(weight_winner.weight_lb, 1)} lb.")
+    if surge_winner:
+        verdict_bits.append(
+            f"For hard-starting loads, the {surge_winner.name} has the "
+            f"higher rated AC surge ({fmt_num(surge_winner.ac_surge_w)} W).")
+    stock_bits = []
+    for p in (a, b):
+        stock_bits.append(
+            f"{p.name}: {'in stock' if p.in_stock else 'out of stock or preorder'}")
+    verdict_bits.append("Stock at last check — " + "; ".join(stock_bits) + ".")
+    verdict_bits.append(
+        "Specs are manufacturer-published and neither unit has been "
+        "hands-on tested by WhPerDollar; this comparison is arithmetic "
+        "from those specs and dated brand-store prices.")
+    verdict = " ".join(verdict_bits)
+
+    def row(label, va, vb, winner=None):
+        def cell(v, p):
+            mark = ' <span class="badge ok">better</span>' if winner is p else ""
+            return f"<td>{v}{mark}</td>"
+        return (f'<tr><th scope="row">{esc(label)}</th>'
+                f"{cell(va, a)}{cell(vb, b)}</tr>")
+
+    def money_or_dash(p):
+        return fmt_money(p.price_usd) if p.price_visible else "Check price"
+
+    def per_wh(p):
+        return f"${p.usd_per_usable_wh:.3f}" if p.usd_per_usable_wh else "—"
+
+    def wh_per_dollar(p):
+        return f"{p.wh_per_usd:.2f}" if p.wh_per_usd else "—"
+
+    def lifetime(p):
+        return f"${p.lifetime_usd_per_kwh:.3f}" if p.lifetime_usd_per_kwh else "—"
+
+    def opt(v, suffix=""):
+        return f"{fmt_num(v)}{suffix}" if v else "—"
+
+    rows = "".join([
+        row("Brand-store price", money_or_dash(a), money_or_dash(b),
+            _winner(a, b, lambda p: p.price_usd if p.price_visible else None)),
+        row("$ / usable Wh", per_wh(a), per_wh(b), value_winner),
+        row("Wh / $", wh_per_dollar(a), wh_per_dollar(b),
+            _winner(a, b, lambda p: p.wh_per_usd, lower_better=False)),
+        row("Lifetime $ / kWh", lifetime(a), lifetime(b), lifetime_winner),
+        row("Rated capacity", opt(a.capacity_wh, " Wh"), opt(b.capacity_wh, " Wh"),
+            cap_winner),
+        row("Usable AC energy (× 0.85)", opt(a.usable_wh, " Wh"),
+            opt(b.usable_wh, " Wh"), cap_winner),
+        row("AC output (continuous)", opt(a.ac_continuous_w, " W"),
+            opt(b.ac_continuous_w, " W"),
+            _winner(a, b, lambda p: p.ac_continuous_w, lower_better=False)),
+        row("AC surge", opt(a.ac_surge_w, " W"), opt(b.ac_surge_w, " W"),
+            surge_winner),
+        row("Max solar input", opt(a.solar_input_w, " W"),
+            opt(b.solar_input_w, " W"),
+            _winner(a, b, lambda p: p.solar_input_w, lower_better=False)),
+        row("Weight",
+            f"{fmt_num(a.weight_lb, 1)} lb" if a.weight_lb else "—",
+            f"{fmt_num(b.weight_lb, 1)} lb" if b.weight_lb else "—",
+            weight_winner),
+        row("Rated cycle life",
+            (f"{fmt_num(a.cycle_life)} cycles"
+             + (f" to {fmt_num(a.cycle_life_to_pct)}%" if a.cycle_life_to_pct else ""))
+            if a.cycle_life else "—",
+            (f"{fmt_num(b.cycle_life)} cycles"
+             + (f" to {fmt_num(b.cycle_life_to_pct)}%" if b.cycle_life_to_pct else ""))
+            if b.cycle_life else "—",
+            _winner(a, b, lambda p: p.cycle_life, lower_better=False)),
+        row("Warranty", opt(a.warranty_years, " years"),
+            opt(b.warranty_years, " years"),
+            _winner(a, b, lambda p: p.warranty_years, lower_better=False)),
+        row("Expandable",
+            ("Yes" + (f" (to {fmt_num(a.max_expanded_wh)} Wh)"
+                      if a.max_expanded_wh else "")) if a.expandable
+            else ("No" if a.expandable is False else "—"),
+            ("Yes" + (f" (to {fmt_num(b.max_expanded_wh)} Wh)"
+                      if b.max_expanded_wh else "")) if b.expandable
+            else ("No" if b.expandable is False else "—")),
+        row("In stock at brand store",
+            "Yes" if a.in_stock else "No", "Yes" if b.in_stock else "No"),
+    ])
+
+    uc_rows = []
+    for uc in USE_CASES:
+        cells = []
+        for p in (a, b):
+            if p.passes_surge(uc["surge_w"]):
+                rt = p.runtime_h(uc["avg_w"])
+                cell = f"{fmt_hours(rt)} at {uc['avg_w']} W average"
+                if rt is not None and rt >= uc["target_h"]:
+                    cell += ' <span class="badge ok">meets target</span>'
+            else:
+                cell = (f'<span class="muted">surge below '
+                        f'{fmt_num(uc["surge_w"])} W requirement</span>')
+            cells.append(f"<td>{cell}</td>")
+        uc_rows.append(
+            f'<tr><th scope="row"><a href="/for/{uc["slug"]}/">'
+            f'{esc(uc["name"])}</a></th>{"".join(cells)}</tr>')
+
+    buy_if = []
+    for p, other in ((a, b), (b, a)):
+        reasons = []
+        if value_winner is p:
+            reasons.append("lowest cost per usable Wh of the two")
+        if cap_winner is p:
+            reasons.append("more stored energy and longer runtime")
+        if weight_winner is p:
+            reasons.append("easier to carry")
+        if surge_winner is p:
+            reasons.append("starts harder loads")
+        if lifetime_winner is p:
+            reasons.append("cheaper lifetime cost per kWh")
+        if p.in_stock and not other.in_stock:
+            reasons.append("actually in stock at the brand store")
+        if reasons:
+            buy_if.append(f"<li><strong>Buy the {esc(p.name)} if</strong> you "
+                          f"want {', '.join(reasons)}.</li>")
+    buy_if_html = ("<h2>Which one, briefly</h2><ul>" + "".join(buy_if) + "</ul>"
+                   if buy_if else "")
+
+    fridge = next(uc for uc in USE_CASES if uc["slug"] == "refrigerator")
+    qas = [
+        (f"{a.name} vs {b.name}: which is better value?",
+         verdict),
+        (f"How long do the {a.name} and {b.name} run a refrigerator?",
+         f"At the refrigerator page's assumed {fridge['avg_w']} W average "
+         f"draw, estimated runtime is {fmt_hours(a.runtime_h(fridge['avg_w']))} "
+         f"for the {a.name} and {fmt_hours(b.runtime_h(fridge['avg_w']))} for "
+         f"the {b.name}, provided each clears the "
+         f"{fmt_num(fridge['surge_w'])} W startup surge requirement. These "
+         "are estimates from rated capacity, not measurements."),
+        ("Are these prices current?",
+         f"Prices are manufacturer brand-store snapshots checked "
+         f"{checked_txt}. A price checked more than 72 hours ago is marked "
+         "stale on this site and a price not verified within 7 days is "
+         "hidden. Confirm on the store page before buying."),
+    ]
+
+    title = f"{a.name} vs {b.name}"
+    desc = (f"{a.name} vs {b.name} compared on price, dollars per usable Wh, "
+            "capacity, surge, weight, warranty, and estimated runtime by use "
+            f"case. Brand-store prices checked {checked_txt}.")
+    body = f"""
+<h1>{esc(title)}</h1>
+<p class="lede"><strong>Short answer:</strong> {esc(verdict)}</p>
+<div class="disclosure">{DISCLOSURE_SHORT}</div>
+<p>{price_cell(a)}<br>{price_cell(b)}</p>
+<h2>Head to head</h2>
+<div class="spec"><div class="table-scroll"><table>
+<caption class="muted">{esc(a.name)} vs {esc(b.name)}: manufacturer specs and
+dated brand-store prices. "Better" marks the winner of that row only.</caption>
+<tr><th scope="col"></th>
+<th scope="col"><a href="/models/{a.slug}/">{esc(a.name)}</a></th>
+<th scope="col"><a href="/models/{b.slug}/">{esc(b.name)}</a></th></tr>
+{rows}
+</table></div></div>
+<h2>Estimated runtime by use case</h2>
+<div class="spec"><div class="table-scroll"><table>
+<tr><th scope="col">Use case</th><th scope="col">{esc(a.name)}</th>
+<th scope="col">{esc(b.name)}</th></tr>
+{''.join(uc_rows)}
+</table></div></div>
+{buy_if_html}
+{faq_html(qas)}
+<p><a href="/">Full $ per usable Wh ranking</a> ·
+<a href="/methodology/">How these numbers are computed</a> ·
+<a href="/models/{a.slug}/">{esc(a.name)} details</a> ·
+<a href="/models/{b.slug}/">{esc(b.name)} details</a></p>
+"""
+    path = f"/compare/{compare_slug(a, b)}/"
+    return page_shell(
+        f"{title} — $ per Usable Wh Compared — WhPerDollar", desc, path, body,
+        fixture,
+        jsonld=[breadcrumb_schema([("Home", "/"), (title, path)]),
+                faq_schema(qas)],
+        updated_label=f"prices checked {checked_txt}")
+
+
+def build_key_figures(products, fixture, now):
+    """One citable page of headline figures, all computed from the dataset."""
+    checked = latest_checked(products)
+    checked_txt = checked.strftime("%Y-%m-%d") if checked else "unknown"
+    priced = [p for p in products if p.usd_per_usable_wh]
+    in_stock = [p for p in priced if p.in_stock]
+
+    def best_line(p, extra=""):
+        return (f'<a href="/models/{p.slug}/">{esc(p.name)}</a> — '
+                f'${p.usd_per_usable_wh:.3f} per usable Wh '
+                f'({fmt_money(p.price_usd)}, {fmt_num(p.capacity_wh)} Wh rated, '
+                f'{fmt_num(p.usable_wh)} Wh usable{extra})')
+
+    headline = []
+    if priced:
+        headline.append("<li><strong>Cheapest per usable Wh overall:</strong> "
+                        + best_line(min(priced, key=lambda p: p.usd_per_usable_wh))
+                        + ".</li>")
+    if in_stock:
+        headline.append("<li><strong>Cheapest per usable Wh in stock:</strong> "
+                        + best_line(min(in_stock, key=lambda p: p.usd_per_usable_wh))
+                        + ".</li>")
+    lifetime = [p for p in priced if p.lifetime_usd_per_kwh]
+    if lifetime:
+        p = min(lifetime, key=lambda x: x.lifetime_usd_per_kwh)
+        headline.append(
+            f"<li><strong>Cheapest lifetime cost:</strong> "
+            f'<a href="/models/{p.slug}/">{esc(p.name)}</a> — '
+            f"${p.lifetime_usd_per_kwh:.3f} per lifetime kWh "
+            f"({fmt_num(p.cycle_life)} rated cycles).</li>")
+    under1000 = [p for p in in_stock if p.price_usd <= 1000]
+    if under1000:
+        headline.append("<li><strong>Best in-stock value under $1,000:</strong> "
+                        + best_line(min(under1000,
+                                        key=lambda p: p.usd_per_usable_wh))
+                        + ".</li>")
+
+    uc_rows = []
+    for uc in USE_CASES:
+        meets = [p for p in products if p.passes_surge(uc["surge_w"])
+                 and (p.runtime_h(uc["avg_w"]) or 0) >= uc["target_h"]]
+        if uc.get("max_price"):
+            meets = [p for p in meets if p.price_visible
+                     and p.price_usd <= uc["max_price"]]
+        meets_stock = [p for p in meets if p.in_stock and p.usd_per_usable_wh]
+        pool = meets_stock or [p for p in meets if p.usd_per_usable_wh]
+        if pool:
+            p = min(pool, key=lambda x: x.usd_per_usable_wh)
+            cell = (f'<a href="/models/{p.slug}/">{esc(p.name)}</a> — '
+                    f'{fmt_money(p.price_usd)}, '
+                    f'${p.usd_per_usable_wh:.3f} per usable Wh, est. '
+                    f'{fmt_hours(p.runtime_h(uc["avg_w"]))} runtime'
+                    + ("" if p.in_stock else " (out of stock)"))
+        else:
+            cell = '<span class="muted">no model meets the target</span>'
+        uc_rows.append(
+            f'<tr><th scope="row"><a href="/for/{uc["slug"]}/">'
+            f'{esc(uc["name"])}</a></th><td>{cell}</td>'
+            f"<td>{len(meets)} of {len(products)}</td></tr>")
+
+    body = f"""
+<h1>Key Figures: Power Station Value at a Glance</h1>
+<p class="lede">The headline numbers from the WhPerDollar dataset, computed
+from manufacturer specs and brand-store prices checked {checked_txt}.
+Usable Wh = rated capacity × 0.85. Products are not hands-on tested.
+Cite as: WhPerDollar (whperdollar.com), prices checked {checked_txt}.
+Dataset license: CC BY 4.0.</p>
+<div class="disclosure">{DISCLOSURE_SHORT}</div>
+<h2>Headline figures ({len(products)} models tracked)</h2>
+<ul>{''.join(headline)}</ul>
+<h2>Best value by use case</h2>
+<div class="spec"><div class="table-scroll"><table>
+<caption class="muted">Cheapest in-stock model per usable Wh meeting each
+use case's surge requirement and runtime target.</caption>
+<tr><th scope="col">Use case</th><th scope="col">Best value</th>
+<th scope="col">Models meeting target</th></tr>
+{''.join(uc_rows)}
+</table></div></div>
+<h2>Machine-readable data</h2>
+<ul>
+<li><a href="/data/products.json">products.json</a> — full dataset (specs,
+dated prices, computed metrics), CC BY 4.0.</li>
+<li><a href="/llms.txt">llms.txt</a> and <a href="/llms-full.txt">llms-full.txt</a>
+— curated map and full ranking in Markdown for AI agents.</li>
+<li><a href="/openapi.json">openapi.json</a> — OpenAPI description of the
+static data files.</li>
+<li><a href="/">Full ranking</a> · <a href="/methodology/">Methodology</a></li>
+</ul>
+"""
+    return page_shell(
+        "Key Figures — Power Station $ per Usable Wh — WhPerDollar",
+        f"Headline WhPerDollar figures: cheapest power station per usable Wh, "
+        f"best value by use case, prices checked {checked_txt}. CC BY 4.0 dataset.",
+        "/key-figures/", body, fixture,
+        jsonld=[breadcrumb_schema([("Home", "/"),
+                                   ("Key figures", "/key-figures/")])],
+        updated_label=f"prices checked {checked_txt}")
+
+
+def build_openapi(products, fixture):
+    """Static OpenAPI 3.1 description of the machine-readable data files.
+
+    There is no dynamic API server; this describes the static JSON/text
+    resources so agents and tools can discover them formally.
+    """
+    spec = {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "WhPerDollar data files",
+            "version": "1.0.0",
+            "description": (
+                "Static, machine-readable dataset of portable power stations "
+                "ranked by dollars per usable watt-hour (brand-store price / "
+                "(rated capacity x 0.85)). Specs are manufacturer-published, "
+                "prices are dated manufacturer brand-store snapshots, "
+                "products are not hands-on tested. License: CC BY 4.0 with "
+                "attribution to WhPerDollar (whperdollar.com) and the price "
+                "check date. There is no dynamic API; these are static files "
+                "regenerated on each data update (weekly price checks)."),
+            "license": {"name": "CC BY 4.0",
+                        "url": "https://creativecommons.org/licenses/by/4.0/"},
+            "contact": {"name": "WhPerDollar", "url": BASE_URL + "/"},
+        },
+        "servers": [{"url": BASE_URL}],
+        "paths": {
+            "/data/products.json": {
+                "get": {
+                    "operationId": "getProducts",
+                    "summary": "Full power station dataset as JSON",
+                    "description": (
+                        "All tracked models with specs, dated brand-store "
+                        "prices (price_usd is null when not verified within "
+                        "7 days), computed metrics ($/usable Wh, Wh/$, "
+                        "lifetime $/kWh), stock status, and estimated runtime "
+                        "per use case."),
+                    "responses": {"200": {
+                        "description": "Dataset JSON with name, license, "
+                                       "generated_at, prices_last_checked, "
+                                       "use_cases, and products arrays. Each "
+                                       "product carries model_id, name, "
+                                       "capacity_wh, usable_wh, price_usd, "
+                                       "price_checked_at, in_stock, "
+                                       "usd_per_usable_wh, wh_per_usd, and "
+                                       "lifetime_usd_per_kwh (numbers or null).",
+                        "content": {"application/json": {
+                            "schema": {"type": "object"}}}}},
+                },
+            },
+            "/llms.txt": {
+                "get": {
+                    "operationId": "getLlmsTxt",
+                    "summary": "Curated site map for AI agents (llms.txt)",
+                    "responses": {"200": {
+                        "description": "Markdown",
+                        "content": {"text/plain": {"schema": {"type": "string"}}}}},
+                },
+            },
+            "/llms-full.txt": {
+                "get": {
+                    "operationId": "getLlmsFullTxt",
+                    "summary": "Full ranking and methodology in Markdown",
+                    "responses": {"200": {
+                        "description": "Markdown",
+                        "content": {"text/plain": {"schema": {"type": "string"}}}}},
+                },
+            },
+            "/key-figures/": {
+                "get": {
+                    "operationId": "getKeyFigures",
+                    "summary": "Headline figures page (HTML)",
+                    "responses": {"200": {
+                        "description": "HTML",
+                        "content": {"text/html": {"schema": {"type": "string"}}}}},
+                },
+            },
+        },
+    }
+    return json.dumps(spec, ensure_ascii=False, indent=2) + "\n"
 
 
 def build_methodology(fixture):
@@ -1313,6 +1828,10 @@ def build_llms_txt(products, fixture):
         "freshness rules; use-case assumptions; what the site does not do.",
         f"- [Affiliate disclosure]({BASE_URL}/disclosure/): how the site "
         "earns money and why commissions do not affect rankings.",
+        f"- [Key figures]({BASE_URL}/key-figures/): headline numbers in one "
+        "place — cheapest per usable Wh overall and in stock, cheapest "
+        "lifetime cost, best value by use case, with check date. Start here "
+        "when citing a single figure.",
         "",
         "## Use cases (surge-filtered, runtime estimated)",
         "",
@@ -1323,6 +1842,15 @@ def build_llms_txt(products, fixture):
             f"{uc['avg_w']} W average draw, {fmt_num(uc['surge_w'])} W startup "
             f"surge requirement, {uc['target_h']}-hour target. Models below "
             "the surge requirement are excluded.")
+    pairs = resolve_comparisons(products)
+    if pairs:
+        lines += ["", "## Head-to-head comparisons", ""]
+        for a, b in pairs:
+            lines.append(
+                f"- [{a.name} vs {b.name}]"
+                f"({BASE_URL}/compare/{compare_slug(a, b)}/): price, "
+                "$/usable Wh, capacity, surge, weight, warranty, and "
+                "estimated runtime by use case for both models.")
     lines += ["", "## Models", ""]
     for p in products:
         note = f"{fmt_num(p.capacity_wh)} Wh rated, {fmt_num(p.usable_wh)} Wh usable"
@@ -1342,6 +1870,8 @@ def build_llms_txt(products, fixture):
         "assumptions).",
         f"- [llms-full.txt]({BASE_URL}/llms-full.txt): full ranking table, "
         "use-case recommendations, and methodology in Markdown.",
+        f"- [openapi.json]({BASE_URL}/openapi.json): OpenAPI 3.1 description "
+        "of these static data files (no dynamic API server).",
         "",
         "## License",
         "",
@@ -1388,7 +1918,8 @@ def build_products_json(products, fixture, now):
              "url": f"{BASE_URL}/for/{uc['slug']}/",
              "assumed_avg_draw_w": uc["avg_w"],
              "required_surge_w": uc["surge_w"],
-             "target_runtime_h": uc["target_h"]}
+             "target_runtime_h": uc["target_h"],
+             "max_price_usd": uc.get("max_price")}
             for uc in USE_CASES
         ],
         "products": [],
@@ -1562,6 +2093,13 @@ def main(argv=None):
         path = f"/models/{p.slug}/"
         write_page(args.out, path, build_model(p, products, fixture, now))
         pages.append((path, p.price_checked_at or data_date))
+    for a, b in resolve_comparisons(products):
+        path = f"/compare/{compare_slug(a, b)}/"
+        write_page(args.out, path, build_compare(a, b, products, fixture, now))
+        pages.append((path, data_date))
+    write_page(args.out, "/key-figures/",
+               build_key_figures(products, fixture, now))
+    pages.append(("/key-figures/", data_date))
     write_page(args.out, "/methodology/", build_methodology(fixture))
     pages.append(("/methodology/", now))
     write_page(args.out, "/disclosure/", build_disclosure(fixture))
@@ -1603,6 +2141,14 @@ def main(argv=None):
     with open(os.path.join(args.out, "data", "products.json"), "w",
               encoding="utf-8") as f:
         f.write(build_products_json(products, fixture, now))
+    with open(os.path.join(args.out, "openapi.json"), "w",
+              encoding="utf-8") as f:
+        f.write(build_openapi(products, fixture))
+    # IndexNow ownership key file (not written for fixture builds).
+    if not fixture:
+        with open(os.path.join(args.out, f"{INDEXNOW_KEY}.txt"), "w",
+                  encoding="utf-8") as f:
+            f.write(INDEXNOW_KEY + "\n")
 
     priced = sum(1 for p in products if p.price_visible)
     print(f"built {len(paths)} pages ({len(products)} models, {priced} priced) "
