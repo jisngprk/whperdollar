@@ -40,14 +40,14 @@ python3 -m http.server 8000 --directory site
 
 ## 데이터 갱신 방법
 
-1. `data/products.csv` 편집 (스키마·입력 규칙은 `data/README.md`).
-   - `price_usd`는 제조사 공식 스토어 가격만. Amazon 가격 입력 금지
+1. 스펙은 `data/products.csv`, 가격은 `data/prices.csv`(모델×지역 1행) 편집 (스키마·입력 규칙은 `data/README.md`).
+   - `price`는 제조사 공식 스토어 가격만. Amazon 가격 입력 금지
      (Creators API 자격 획득 전까지).
    - 가격을 확인하면 `price_checked_at`을 확인 시각(ISO 8601 UTC)으로 갱신.
-   - `affiliate_url`은 제휴 승인 후에만 채운다. 비어 있으면 `price_url`로 연결.
+   - `affiliate_url`은 해당 지역 제휴 승인 후에만 채우고 `awin_mid`를 함께 기록한다. 비어 있으면 `price_url`로 연결.
    - 확인 못 한 스펙은 비워 둔다 (추정 입력 금지).
 2. 가격 이력 누적: 갱신할 때마다 `data/price-history.csv`에 행 추가
-   (`model_id,price_usd,checked_at,in_stock`).
+   (`model_id,region,currency,price,checked_at,in_stock`).
 3. 재빌드: `python3 build.py` 후 배포.
 
 가격 신선도 규칙은 빌드 시 자동 적용된다: 확인 72시간 경과 시 stale 배지,
