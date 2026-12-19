@@ -271,6 +271,17 @@ COMPARISONS = [
 def compare_slug(a, b):
     return f"{a.slug}-vs-{b.slug}"
 
+
+# SEO content pages (question/guide). Every figure on these pages is
+# computed at build time from the CSVs; only the stated assumptions
+# (e.g. a 1,000 Wh unit, a 100 W average fridge draw) are fixed inputs.
+ANSWER_FRIDGE_1000WH_PATH = "/answers/how-long-will-a-1000wh-power-station-run-a-fridge/"
+GUIDE_CHEAPEST_PER_USABLE_WH_PATH = "/guides/cheapest-power-station-per-usable-wh/"
+RANKING_BASIS = (
+    "Rankings use published specs and manufacturer-store prices with "
+    "checked dates. Not hands-on tested."
+)
+
 DISCLOSURE_SHORT = (
     "Disclosure: links to brand stores may be affiliate links. If you buy through "
     "one, we may earn a commission at no extra cost to you. Rankings are computed "
@@ -799,6 +810,7 @@ JS = """
   var fStock=document.getElementById('f-stock');
   var fSearch=document.getElementById('f-search');
   function applyFilters(){
+    if(!fCap||!fBudget||!fBrand||!fExp||!fStock||!fSearch) return;
     var cap=fCap.value, budget=parseFloat(fBudget.value),
         brand=fBrand.value, exp=fExp.checked, stock=fStock.checked,
         q=(fSearch.value||'').toLowerCase(), shown=0;
@@ -818,8 +830,8 @@ JS = """
     if(countEl) countEl.textContent='Showing '+shown+' of '+rows.length+' models';
   }
   [fCap,fBudget,fBrand,fExp,fStock].forEach(function(el){
-    el.addEventListener('change',applyFilters);});
-  fSearch.addEventListener('input',applyFilters);
+    if(el) el.addEventListener('change',applyFilters);});
+  if(fSearch) fSearch.addEventListener('input',applyFilters);
   var sortState={};
   table.querySelectorAll('th button[data-sort]').forEach(function(btn){
     btn.addEventListener('click',function(){
@@ -1167,6 +1179,17 @@ more than 72 hours ago.</p>
         body += (f"<h2>Head-to-head comparisons</h2><ul>{compare_links}</ul>"
                  '<p>Headline numbers in one place: '
                  '<a href="/key-figures/">key figures</a>.</p>')
+    body += f"""
+<h2>Guides and direct answers</h2>
+<ul>
+<li><a href="{GUIDE_CHEAPEST_PER_USABLE_WH_PATH}">Cheapest portable power
+station per usable watt-hour</a> — the current top 10 by $ per usable Wh,
+with the formula and its limits.</li>
+<li><a href="{ANSWER_FRIDGE_1000WH_PATH}">How long will a 1,000Wh power
+station run a fridge?</a> — about {fmt_hours(1000 * USABLE_FACTOR / 100)} at 100 W average draw, with the
+assumptions and sizing math.</li>
+</ul>
+"""
     item_list = {
         "@context": "https://schema.org",
         "@type": "ItemList",
@@ -1813,6 +1836,434 @@ dated brand-store prices. "Better" marks the winner of that row only.</caption>
         updated_label=f"prices checked {checked_txt}")
 
 
+def _priced_by_usable_wh(products):
+    """Models with a visible price, cheapest $/usable Wh first.
+
+    metrics() returns None for every price-derived figure when the price
+    is hidden (>7 days unverified), so stale prices can never enter a
+    ranking on the content pages below.
+    """
+    priced = [p for p in products
+              if p.price_visible and p.metrics()[0] is not None]
+    return sorted(priced, key=lambda p: (p.metrics()[0], p.name.lower()))
+
+
+def _item_list_schema(name, products):
+    return {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "name": name,
+        "numberOfItems": len(products),
+        "itemListOrder": "https://schema.org/ItemListOrderAscending",
+        "itemListElement": [
+            {"@type": "ListItem", "position": i + 1, "name": p.name,
+             "url": f"{BASE_URL}/models/{p.slug}/"}
+            for i, p in enumerate(products)
+        ],
+    }
+
+
+def build_answer_fridge_1000wh(products, fixture, now):
+    """Direct-answer page: runtime of a 1,000 Wh unit on a fridge.
+
+    The arithmetic is fixed by the stated assumptions; the model table
+    at the bottom is computed from the dataset (fridge surge + runtime
+    target, visible prices only, ranked by $ per usable Wh).
+    """
+    fridge = next(uc for uc in USE_CASES if uc["slug"] == "refrigerator")
+    rated_wh = 1000
+    usable_wh = rated_wh * USABLE_FACTOR
+    runtime_100 = usable_wh / 100
+    runtime_150 = usable_wh / 150
+    checked = latest_checked(products)
+    checked_txt = checked.strftime("%Y-%m-%d") if checked else "unknown"
+
+    scenario_rows = "".join(
+        f'<tr><th scope="row">{avg_w} W average</th>'
+        f"<td>{fmt_hours(usable_wh / avg_w)}</td>"
+        f"<td>{fmt_num(rated_wh)} Wh × {USABLE_FACTOR:.2f} ÷ {avg_w} W</td></tr>"
+        for avg_w in (75, 100, 125, 150, 200))
+    sizing_rows = "".join(
+        f'<tr><th scope="row">{hours} hours at {avg_w} W average</th>'
+        f"<td>{fmt_num(avg_w * hours / USABLE_FACTOR)} Wh rated</td>"
+        f"<td>{avg_w} W × {hours} h ÷ {USABLE_FACTOR:.2f}</td></tr>"
+        for avg_w, hours in ((100, 12), (100, 24), (150, 12), (150, 24)))
+
+    candidates = [p for p in _priced_by_usable_wh(products)
+                  if p.passes_surge(fridge["surge_w"])
+                  and (p.runtime_h(fridge["avg_w"]) or 0) >= fridge["target_h"]]
+    top = candidates[:5]
+    in_stock = [p for p in candidates if p.in_stock]
+    stock_note = ""
+    if in_stock:
+        best_stock = in_stock[0]
+        stock_note = (
+            f'<p>The cheapest in-stock model meeting the same fridge '
+            f'requirements is the <a href="/models/{best_stock.slug}/">'
+            f"{esc(best_stock.name)}</a> at {fmt_money(best_stock.price_usd)} "
+            f"(${best_stock.metrics()[0]:.3f} per usable Wh, estimated "
+            f"{fmt_hours(best_stock.runtime_h(fridge['avg_w']))} at "
+            f"{fridge['avg_w']} W average). Out-of-stock models stay in the "
+            "table with a badge rather than being quietly dropped, so the "
+            "ranking stays auditable.</p>")
+
+    def runtime_cell(p):
+        rt = p.runtime_h(fridge["avg_w"])
+        return (f'<td data-label="Est. runtime" data-v="{sort_value(rt)}">'
+                f"<strong>{fmt_hours(rt)}</strong>"
+                f'<div class="sub">at {fridge["avg_w"]} W average</div></td>')
+
+    if top:
+        table_html = ranking_table(
+            top, columns_extra=("Est. runtime", runtime_cell),
+            caption=(f"Top {len(top)} refrigerator power stations by dollars "
+                     f"per usable watt-hour among models meeting the "
+                     f"{fmt_num(fridge['surge_w'])} W startup-surge requirement "
+                     f"and {fridge['target_h']}-hour runtime target at "
+                     f"{fridge['avg_w']} W average draw, with a price "
+                     "verified in the last 7 days"))
+    else:
+        table_html = ('<div class="empty">No tracked model currently meets '
+                      "the fridge surge and runtime requirements with a "
+                      "price verified in the last 7 days.</div>")
+
+    qas = [
+        ("How long will a 1,000Wh power station run a fridge?",
+         f"About {fmt_hours(runtime_100)} if the fridge averages 100 W, or "
+         f"about {fmt_hours(runtime_150)} at 150 W average. The estimate is "
+         f"usable energy divided by average draw: {fmt_num(rated_wh)} Wh "
+         f"rated × {USABLE_FACTOR:.2f} = {fmt_num(usable_wh)} Wh usable, "
+         f"then {fmt_num(usable_wh)} Wh ÷ 100 W = {fmt_hours(runtime_100)}. "
+         "Your fridge's real average draw is the number that matters."),
+        ("Why not 10 hours at 100 W?",
+         "Because not all of the rated capacity reaches the AC outlet. "
+         f"This site estimates usable AC energy as rated capacity × "
+         f"{USABLE_FACTOR:.2f} to allow for inverter loss, so a "
+         f"{fmt_num(rated_wh)} Wh unit is treated as {fmt_num(usable_wh)} Wh "
+         "usable. Actual efficiency varies with load, temperature, battery "
+         "age, and any reserve limit you set on the unit."),
+        ("My fridge draws 150 W while running. Is that the average?",
+         "Not necessarily. A fridge compressor cycles on and off, so a "
+         "150 W running draw at a 50% duty cycle averages roughly 75 W "
+         "plus fans and controls. Measure with a plug-in watt meter over "
+         "24 hours, or divide the energy label's kWh per year by 365 and "
+         "then by 24 (× 1,000) to get average watts."),
+        ("Will any 1,000Wh power station start a fridge?",
+         "No. Watt-hours measure stored energy, not output power. The "
+         "unit also needs enough continuous AC output for the running "
+         "fridge and enough surge output for compressor startup; this "
+         f"site's refrigerator page requires a rated surge of at least "
+         f"{fmt_num(fridge['surge_w'])} W. Check both ratings before "
+         "trusting a runtime estimate."),
+        ("How big a power station do I need for 12 or 24 hours?",
+         f"At 100 W average, about {fmt_num(100 * 12 / USABLE_FACTOR)} Wh "
+         f"rated for 12 hours and {fmt_num(100 * 24 / USABLE_FACTOR)} Wh "
+         f"for 24 hours. At 150 W average, about "
+         f"{fmt_num(150 * 12 / USABLE_FACTOR)} Wh for 12 hours and "
+         f"{fmt_num(150 * 24 / USABLE_FACTOR)} Wh for 24 hours. Each "
+         f"figure is average watts × hours ÷ {USABLE_FACTOR:.2f}."),
+        ("Are these runtimes measured?",
+         f"No. {RANKING_BASIS} Runtimes are arithmetic from rated "
+         "capacity under the assumptions stated on this page, and a price "
+         "not verified within 7 days is hidden."),
+    ]
+
+    body = f"""
+<h1>How long will a 1,000Wh power station run a fridge?</h1>
+<p class="lede"><strong>Short answer:</strong> about
+<strong>{fmt_hours(runtime_100)}</strong> if the fridge averages 100 W, or
+about <strong>{fmt_hours(runtime_150)}</strong> at 150 W average. A
+{fmt_num(rated_wh)} Wh power station is estimated to deliver
+{fmt_num(usable_wh)} Wh through its AC outlets
+({fmt_num(rated_wh)} × {USABLE_FACTOR:.2f}), and runtime is usable
+watt-hours divided by the fridge's average draw:
+{fmt_num(usable_wh)} Wh ÷ 100 W = {fmt_hours(runtime_100)}.</p>
+<p>{RANKING_BASIS} Prices in the table below were last checked
+{checked_txt} at the newest; each row shows its own check date, and a price
+not verified within 7 days is hidden.</p>
+<div class="disclosure">{DISCLOSURE_SHORT}</div>
+<div class="assump">
+<strong>Assumptions used on this page</strong>
+<ul>
+<li>Rated capacity: <strong>{fmt_num(rated_wh)} Wh</strong>; usable AC energy
+= rated capacity × {USABLE_FACTOR:.2f} = <strong>{fmt_num(usable_wh)} Wh</strong>
+(inverter-loss allowance, see <a href="/methodology/">methodology</a>)</li>
+<li>Fridge draw: <strong>100 W average</strong> as the main planning figure,
+with 150 W shown as a heavier-draw case. "Average" includes the periods
+when the compressor is off.</li>
+<li>Startup is separate from runtime: the
+<a href="/for/{fridge["slug"]}/">refrigerator page</a> requires a rated AC
+surge of at least <strong>{fmt_num(fridge["surge_w"])} W</strong>.</li>
+</ul>
+<p>{esc(fridge["assumption"])}</p>
+<p><strong>Safety:</strong> {esc(fridge["safety"])}</p>
+</div>
+<h2>Runtime by average fridge draw</h2>
+<div class="spec"><div class="table-scroll"><table>
+<caption class="muted">Estimated runtime of a {fmt_num(rated_wh)} Wh power
+station ({fmt_num(usable_wh)} Wh usable) at different average fridge draws.
+Average draw is not the same as the draw while the compressor runs.</caption>
+<tr><th scope="col">Average draw</th><th scope="col">Estimated runtime</th>
+<th scope="col">Calculation</th></tr>
+{scenario_rows}
+</table></div></div>
+<p>Door openings, a warm room, the ice maker, and defrost cycles all push
+the average up; a cool room and a closed door push it down. If you only know
+the running draw, the duty cycle decides the average: 150 W while running
+and off half the time is roughly 75 W average before fans and controls.</p>
+<h2>How to estimate your fridge's average draw</h2>
+<ul>
+<li><strong>Plug-in watt meter (best):</strong> run the fridge through one
+for 24 hours and read the kWh; average watts = kWh × 1,000 ÷ 24.</li>
+<li><strong>Energy label:</strong> average watts ≈ kWh per year × 1,000 ÷
+365 ÷ 24. Labels assume a standard room and door-opening pattern, so treat
+the result as a starting point.</li>
+<li><strong>Nameplate amps × volts</strong> is a maximum/running figure, not
+an average. Using it as the average understates runtime.</li>
+</ul>
+<h2>If {fmt_hours(runtime_100)} is not enough</h2>
+<div class="spec"><div class="table-scroll"><table>
+<caption class="muted">Rated capacity needed for longer fridge runtimes,
+using the same usable-energy factor.</caption>
+<tr><th scope="col">Target</th><th scope="col">Rated capacity needed</th>
+<th scope="col">Calculation</th></tr>
+{sizing_rows}
+</table></div></div>
+<h2>Top refrigerator models by $ per usable Wh</h2>
+<p>These are the lowest-cost models per usable watt-hour that also clear the
+refrigerator page's {fmt_num(fridge["surge_w"])} W startup-surge requirement
+and {fridge["target_h"]}-hour target at {fridge["avg_w"]} W average, with a
+price verified in the last 7 days. The full surge-filtered list is on the
+<a href="/for/{fridge["slug"]}/">refrigerator ranking page</a>; the cheapest
+models overall, regardless of use case, are in the
+<a href="{GUIDE_CHEAPEST_PER_USABLE_WH_PATH}">cheapest per usable Wh
+guide</a>.</p>
+{stock_note}
+{table_html}
+{faq_html(qas)}
+<p><a href="/for/{fridge["slug"]}/">All refrigerator power stations</a> ·
+<a href="/">Full $ per usable Wh ranking</a> ·
+<a href="/methodology/">Methodology</a></p>
+"""
+    desc = (f"A 1,000Wh power station ({fmt_num(usable_wh)}Wh usable) runs a fridge about "
+            f"{fmt_hours(runtime_100)} at 100W average draw or "
+            f"{fmt_hours(runtime_150)} at 150W. Formula, assumptions, and "
+            "the top refrigerator models by $ per usable Wh.")
+    return page_shell(
+        "How long will a 1,000Wh power station run a fridge? — WhPerDollar",
+        desc, ANSWER_FRIDGE_1000WH_PATH, body, fixture,
+        jsonld=[breadcrumb_schema(
+                    [("Home", "/"),
+                     (f"For {fridge['name']}", f"/for/{fridge['slug']}/"),
+                     ("How long will a 1,000Wh power station run a fridge?",
+                      ANSWER_FRIDGE_1000WH_PATH)]),
+                _item_list_schema(
+                    "Top refrigerator power stations by dollars per usable "
+                    "watt-hour", top),
+                faq_schema(qas)],
+        updated_label=f"prices checked {checked_txt}")
+
+
+def build_guide_cheapest_per_usable_wh(products, fixture, now):
+    """Guide page: cheapest models per usable Wh, computed from the CSVs.
+
+    The top-10 table is strictly the lowest $/usable Wh among visible
+    prices (out-of-stock models included and badged); the cheapest
+    in-stock model is called out separately.
+    """
+    month_label = now.strftime("%b %Y")
+    title = (f"Cheapest portable power station per usable watt-hour "
+             f"({month_label})")
+    checked = latest_checked(products)
+    checked_txt = checked.strftime("%Y-%m-%d") if checked else "unknown"
+    priced = _priced_by_usable_wh(products)
+    top = priced[:10]
+    in_stock = [p for p in priced if p.in_stock]
+
+    summary = ""
+    worked = ""
+    stock_note = ""
+    median_note = ""
+    if priced:
+        cheapest = priced[0]
+        per_usable = cheapest.metrics()[0]
+        summary = (
+            f'<p class="lede"><strong>Short answer:</strong> the cheapest '
+            f'portable power station per usable watt-hour right now is the '
+            f'<a href="/models/{cheapest.slug}/">{esc(cheapest.name)}</a> at '
+            f"<strong>${per_usable:.3f} per usable Wh</strong> "
+            f"({fmt_money(cheapest.price_usd)} for "
+            f"{fmt_num(cheapest.capacity_wh)} Wh rated, "
+            f"{fmt_num(cheapest.usable_wh)} Wh usable"
+            + (", currently out of stock" if cheapest.in_stock is False
+               else "")
+            + f"). That is the lowest of {len(priced)} models with a price "
+            f"verified in the last 7 days, out of {len(products)} tracked. "
+            f"Prices were last checked {checked_txt} at the newest; each "
+            "row below shows its own check date.</p>")
+        worked = (
+            f"<p>Worked example, using the current cheapest model: the "
+            f"{esc(cheapest.name)} costs {fmt_money(cheapest.price_usd)} and "
+            f"is rated at {fmt_num(cheapest.capacity_wh)} Wh, so usable "
+            f"energy is {fmt_num(cheapest.capacity_wh)} × "
+            f"{USABLE_FACTOR:.2f} = {fmt_num(cheapest.usable_wh)} Wh, and "
+            f"{fmt_money(cheapest.price_usd)} ÷ "
+            f"{fmt_num(cheapest.usable_wh)} Wh = ${per_usable:.3f} per "
+            "usable Wh. Every figure in the table is computed the same way "
+            "at build time from the dataset; nothing is typed in by hand.</p>")
+        values = sorted(p.metrics()[0] for p in priced)
+        mid = len(values) // 2
+        median = (values[mid] if len(values) % 2
+                  else (values[mid - 1] + values[mid]) / 2)
+        median_note = (
+            f"<p>For scale, the median model with a verified price costs "
+            f"${median:.3f} per usable Wh, so the top of this table is "
+            "well below the middle of the market. A low figure usually "
+            "means a large battery on promotion rather than a small cheap "
+            "unit: capacity is in the denominator.</p>")
+    if in_stock:
+        best_stock = in_stock[0]
+        rank = priced.index(best_stock) + 1
+        stock_note = (
+            f'<p><strong>Cheapest in stock:</strong> the '
+            f'<a href="/models/{best_stock.slug}/">{esc(best_stock.name)}</a> '
+            f"at ${best_stock.metrics()[0]:.3f} per usable Wh "
+            f"({fmt_money(best_stock.price_usd)}, "
+            f"{fmt_num(best_stock.capacity_wh)} Wh rated), ranked "
+            f"#{rank} overall. Out-of-stock models are kept in the table "
+            "with a badge instead of being removed, so the ranking can be "
+            "checked against the full dataset.</p>")
+
+    if top:
+        table_html = ranking_table(
+            top,
+            caption=(f"Top {len(top)} portable power stations by dollars per "
+                     "usable watt-hour (brand-store price divided by rated "
+                     f"capacity × {USABLE_FACTOR:.2f}), prices verified in "
+                     "the last 7 days"))
+    else:
+        table_html = ('<div class="empty">No model currently has a price '
+                      "verified in the last 7 days, so no $ per usable Wh "
+                      "ranking can be shown.</div>")
+
+    cheapest_qa = (
+        f"As of the {checked_txt} price checks, the {priced[0].name} at "
+        f"${priced[0].metrics()[0]:.3f} per usable Wh "
+        f"({fmt_money(priced[0].price_usd)} for "
+        f"{fmt_num(priced[0].capacity_wh)} Wh rated"
+        + (", currently out of stock" if priced[0].in_stock is False else "")
+        + ")."
+        + (f" The cheapest in-stock model is the {in_stock[0].name} at "
+           f"${in_stock[0].metrics()[0]:.3f} per usable Wh."
+           if in_stock else "")
+        if priced else
+        "No model currently has a price verified in the last 7 days, so "
+        "there is no current cheapest model to name.")
+    qas = [
+        ("What is the cheapest power station per usable watt-hour?",
+         cheapest_qa),
+        ("What does $ per usable Wh mean?",
+         "It is the brand-store price divided by usable AC energy, where "
+         f"usable energy is rated capacity × {USABLE_FACTOR:.2f}. It "
+         "answers: what does one watt-hour I can actually pull through "
+         "the AC outlets cost to buy? Lower is cheaper. The Wh/$ column "
+         "is rated watt-hours per dollar, so it is related but not the "
+         "exact reciprocal."),
+        (f"Why multiply capacity by {USABLE_FACTOR:.2f}?",
+         "Inverter conversion loses some energy, and few units let you "
+         "use every rated watt-hour through AC. Applying one published "
+         "factor to every model keeps the comparison honest and "
+         "reproducible. Real efficiency varies with load, temperature, "
+         "battery age, and reserve settings, which is why runtimes on "
+         "this site are estimates, not measurements."),
+        ("Does cheapest per usable Wh mean best?",
+         "No. The metric says nothing about whether a unit can start "
+         "your load (continuous and surge output), how long it lasts "
+         "(cycle life and warranty), how heavy it is, or how fast it "
+         "recharges. Filter by surge and runtime for your use case "
+         "first, then compare $ per usable Wh. The lifetime $/kWh "
+         "column covers cost over the battery's rated cycle life."),
+        ("How fresh are these prices?",
+         "Each row shows the manufacturer-store price and the date it "
+         "was checked. A price checked more than 72 hours ago is marked "
+         "stale, and a price not verified within 7 days is hidden along "
+         "with every metric derived from it, so it cannot appear in "
+         f"this table. {RANKING_BASIS}"),
+    ]
+
+    body = f"""
+<h1>{esc(title)}</h1>
+{summary}
+<p>{RANKING_BASIS} A price not verified within 7 days is hidden and cannot
+enter this ranking.</p>
+<div class="disclosure">{DISCLOSURE_SHORT}</div>
+<h2>Top {len(top)} by $ per usable Wh</h2>
+{stock_note}
+{table_html}
+<p class="muted">Click a column header to sort. "Stale" means the price was
+checked more than 72 hours ago; the check date is on every row. The full
+ranking of all {len(products)} tracked models is on the
+<a href="/">home page</a>.</p>
+{median_note}
+<h2>The formula</h2>
+<div class="assump">
+<ul>
+<li><strong>Usable Wh</strong> = rated capacity (Wh) × {USABLE_FACTOR:.2f}</li>
+<li><strong>$ per usable Wh</strong> = brand-store price ÷ usable Wh</li>
+<li><strong>Wh per $</strong> = rated capacity (Wh) ÷ brand-store price</li>
+<li><strong>Lifetime $ per kWh</strong> = price ÷ (rated kWh × rated cycle
+life), where the manufacturer publishes cycle life</li>
+</ul>
+</div>
+{worked}
+<p>Ranking by rated Wh alone would reward optimistic capacity claims and
+ignore inverter loss. Ranking by sticker price alone would mostly sort by
+size. Dollars per usable Wh puts a 500 Wh unit and a 3,600 Wh unit on one
+scale: what a delivered watt-hour costs.</p>
+<h2>What this metric does not tell you</h2>
+<ul>
+<li><strong>Can it start your load?</strong> A fridge, sump pump, or
+furnace blower needs surge headroom. The use-case pages
+(<a href="/for/refrigerator/">refrigerator</a>,
+<a href="/for/cpap/">CPAP</a>, <a href="/for/sump-pump/">sump pump</a> and
+others) exclude models that cannot meet the startup requirement, and the
+<a href="{ANSWER_FRIDGE_1000WH_PATH}">1,000Wh fridge runtime answer</a>
+shows the runtime arithmetic.</li>
+<li><strong>How long will the battery last?</strong> Compare the lifetime
+$/kWh column and warranty years, not just the purchase price per Wh.</li>
+<li><strong>Can you move and recharge it?</strong> Weight, solar input, and
+AC charge speed decide whether a cheap-per-Wh unit fits camping or a
+multi-day outage.</li>
+<li><strong>Is it actually buyable?</strong> Stock badges and check dates
+are on every row; a promotion that ended yesterday is not a price.</li>
+</ul>
+<p>Method, freshness rules, and use-case assumptions are documented on the
+<a href="/methodology/">methodology page</a>; headline figures are collected
+on the <a href="/key-figures/">key figures page</a>.</p>
+{faq_html(qas)}
+<p><a href="/">Full $ per usable Wh ranking</a> ·
+<a href="/key-figures/">Key figures</a> ·
+<a href="/methodology/">Methodology</a></p>
+"""
+    desc = (
+        f"The {len(top)} cheapest portable power stations per usable "
+        f"watt-hour ({month_label}), computed from manufacturer-store "
+        "prices with checked dates: price divided by rated capacity "
+        f"× {USABLE_FACTOR:.2f}.")
+    return page_shell(
+        f"{title} — WhPerDollar", desc,
+        GUIDE_CHEAPEST_PER_USABLE_WH_PATH, body, fixture,
+        jsonld=[breadcrumb_schema(
+                    [("Home", "/"),
+                     ("Cheapest per usable Wh",
+                      GUIDE_CHEAPEST_PER_USABLE_WH_PATH)]),
+                _item_list_schema(
+                    "Cheapest portable power stations per usable watt-hour",
+                    top),
+                faq_schema(qas)],
+        updated_label=f"prices checked {checked_txt}")
+
+
 def build_key_figures(products, fixture, now):
     """One citable page of headline figures, all computed from the dataset."""
     checked = latest_checked(products)
@@ -1891,6 +2342,14 @@ use case's surge requirement and runtime target.</caption>
 <th scope="col">Models meeting target</th></tr>
 {''.join(uc_rows)}
 </table></div></div>
+<h2>Guides and direct answers</h2>
+<ul>
+<li><a href="{GUIDE_CHEAPEST_PER_USABLE_WH_PATH}">Cheapest portable power
+station per usable watt-hour</a> — top 10 by $ per usable Wh, formula, and
+what the metric misses.</li>
+<li><a href="{ANSWER_FRIDGE_1000WH_PATH}">How long will a 1,000Wh power
+station run a fridge?</a> — runtime by average draw, with assumptions.</li>
+</ul>
 <h2>Machine-readable data</h2>
 <ul>
 <li><a href="/data/products.json">products.json</a> — full dataset (specs,
@@ -2656,6 +3115,14 @@ def build_llms_txt(products, fixture, uk_products=None):
         "place — cheapest per usable Wh overall and in stock, cheapest "
         "lifetime cost, best value by use case, with check date. Start here "
         "when citing a single figure.",
+        f"- [Cheapest portable power station per usable watt-hour]"
+        f"({BASE_URL}{GUIDE_CHEAPEST_PER_USABLE_WH_PATH}): top 10 by "
+        "$/usable Wh from visible (<=7-day-old) brand-store prices, the "
+        "formula (price / (rated Wh x 0.85)), and what the metric misses.",
+        f"- [How long will a 1,000Wh power station run a fridge?]"
+        f"({BASE_URL}{ANSWER_FRIDGE_1000WH_PATH}): about 8.5 hours at "
+        "100 W average draw (850 Wh usable), 5.7 hours at 150 W, with "
+        "assumptions, sizing math, and top refrigerator models.",
         "",
         "## Use cases (surge-filtered, runtime estimated)",
         "",
@@ -3006,6 +3473,14 @@ def main(argv=None):
     write_page(args.out, "/key-figures/",
                build_key_figures(us_products, fixture, now))
     pages.append(("/key-figures/", data_date, {"us": "/key-figures/"}))
+    write_page(args.out, ANSWER_FRIDGE_1000WH_PATH,
+               build_answer_fridge_1000wh(us_products, fixture, now))
+    pages.append((ANSWER_FRIDGE_1000WH_PATH, data_date,
+                  {"us": ANSWER_FRIDGE_1000WH_PATH}))
+    write_page(args.out, GUIDE_CHEAPEST_PER_USABLE_WH_PATH,
+               build_guide_cheapest_per_usable_wh(us_products, fixture, now))
+    pages.append((GUIDE_CHEAPEST_PER_USABLE_WH_PATH, data_date,
+                  {"us": GUIDE_CHEAPEST_PER_USABLE_WH_PATH}))
     write_page(args.out, "/methodology/", build_methodology(fixture))
     pages.append(("/methodology/", now,
                   {"us": "/methodology/", "uk": "/uk/methodology/"}))
