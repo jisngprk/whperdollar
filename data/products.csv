@@ -165,3 +165,36 @@ pecron-f5000lfp,Pecron,F5000LFP,5120,LiFePO4,7200,,,,,,,,,,,,"120V/240V model; p
 fossibot-f800,FOSSiBOT,F800,512,LiFePO4,800,1600,200,400,false,,14.33,3500,80,5,,,"Warranty 5y = 2y + 3y registration; UPS supported, switchover ms not confirmed. Price not recorded: no verified current US manufacturer-store standalone price found at check."
 fossibot-f1200,FOSSiBOT,F1200,1024,LiFePO4,1200,2400,200,1000,false,,25.35,4000,80,5,,,"Warranty 5y = 2y + 3y registration; UPS supported, switchover ms not confirmed. Price not recorded: no verified current US manufacturer-store standalone price found at check."
 fossibot-f3600,FOSSiBOT,F3600,3840,LiFePO4,3600,,,,,,92.6,,,,,,Non-Pro variant distinct from F3600 Pro. Price not recorded: no verified current US manufacturer-store standalone price found at check.
+allpowers-volix-p300,ALLPOWERS,VOLIX P300,256,LiFePO4,300,600,110,300,false,,7.87,4000,,5,,,Weight from official 3.57kg; cycle/warranty per FR official page
+allpowers-s200,ALLPOWERS,S200,154,Li-ion,200,240,99,36,false,,2.89,,,5,,,Weight from official 1.31kg; S-series lithium-ion per official guide
+allpowers-s300-plus,ALLPOWERS,S300 Plus,288,Li-ion,300,600,100,200,false,,7.5,,,5,,,Weight from official 3.4kg; S-series lithium-ion per official guide
+allpowers-r600,ALLPOWERS,R600,299,LiFePO4,600,1200,220,400,false,,12.79,3500,80,5,15,,Weight from official 5.8kg (comparison table states 5.6kg); UPS 15ms (AU FAQ states 10ms)
+allpowers-p1800,ALLPOWERS,P1800,1024,LiFePO4,1800,,650,,,,28.66,,,5,,,Weight approx. 13kg per UK official bundle page; surge/AC-charge/UPS/cycle not confirmed on official pages
+allpowers-r1500-lite,ALLPOWERS,R1500 LITE,1056,LiFePO4,1600,3200,650,1200,false,,33.07,3500,,5,15,,Weight from official 15kg; UPS stated <15ms
+allpowers-s1500-plus,ALLPOWERS,S1500 Plus,1092,Li-ion,1500,3000,650,1000,false,,22.05,,,5,,,"Weight from official 10kg; UPS supported, switchover ms not confirmed"
+allpowers-r1500,ALLPOWERS,R1500,1152,LiFePO4,1800,3000,650,1500,true,,36.82,3500,,5,15,,"Weight from official 16.7kg; expandable with B1000 battery, max capacity not confirmed; UPS stated <=15ms"
+allpowers-s2000-pro,ALLPOWERS,S2000 Pro,1451,Li-NMC,2400,4000,1000,1500,false,,,2500,80,5,15,,EU FAQ states ternary lithium (some pages claim LiFePO4); weight conflicting (13kg spec table vs ~14.5kg blog) so omitted; EU FAQ AC-charge figures conflict with UK/DE 1500W
+allpowers-r2500-v2,ALLPOWERS,R2500 V2,1920,LiFePO4,2500,4000,1000,2000,,,,,,,5,,15
+allpowers-r4000-v2,ALLPOWERS,R4000 V2,2280,LiFePO4,4000,6000,2000,2000,true,,89.29,3500,80,5,15,,"UK 2280Wh version; DE/EU sell 2880Wh variant at EUR1599 (not added); weight from official 40.5kg; B3000 expansion, max not confirmed; UPS stated <=15ms"
+allpowers-r3500,ALLPOWERS,R3500,3168,LiFePO4,3500,7000,1300,2000,true,12672,92.59,3500,,5,15,,Weight from official 42kg; surge 7000W/solar 1300W per spec table (body text states 6000W/2000W); max 12672Wh = base + 3x B3000 per official 3-12kWh claim; UPS stated <=15ms
+allpowers-r4000,ALLPOWERS,R4000,3456,LiFePO4,4000,6000,2000,2000,true,,99.21,,,5,15,,Sold as R4000 Plus in DE; weight from official 45kg; cycle claims conflict (2000 vs 3500 to 80%) so omitted; FR collection lists 3600W AC; UPS stated <=15ms
+aferiy-p040,AFERIY,P040,256,LiFePO4,400,,120,300,false,,,3500,80,,10,,UPS stated <10ms; FR page claims 4000+ cycles; warranty not confirmed for this model
+aferiy-p010,AFERIY,P010,512,LiFePO4,800,,200,,false,,13.78,3500,,7,10,,Weight from official 6.25kg (collection states 6.5kg); FR collection lists 528Wh in places; warranty 7y = 2y standard + 5y extension
+aferiy-p110,AFERIY,P110,960,LiFePO4,1200,,,,false,,,3500,,7,10,,"CA version sold as Nomad1200 P110-D, 3500+ cycles to 85% per CA store; some image alt text states 1248Wh; warranty 7y = 2y + 5y"
+aferiy-p110-e,AFERIY,P110-E,1008,LiFePO4,1200,,400,800,false,,,,,7,,,Cycle claims conflict (2500+ vs 4000+) so omitted; warranty up to 7y
+aferiy-p180,AFERIY,P180 Nomad1800,1024,LiFePO4,1800,,500,1000,false,,25.66,4000,80,7,10,,Weight from official 11.64kg; non-expandable (Pro adds expansion); UPS stated <=10ms; warranty 7y = 2y + 5y
+aferiy-p180-pro,AFERIY,P180 Pro Nomad1800 Pro,1024,LiFePO4,1800,,500,1000,true,5120,25.66,4000,80,7,10,,Weight from official 11.64kg; UPS stated <=10ms; warranty 7y = 2y + 5y
+aferiy-p210,AFERIY,P210 Haven2400,2048,LiFePO4,2400,4800,500,1100,false,,48.5,4000,80,7,10,,Weight 22kg per DE collection; not expandable per official comparison; CA store states cycles to 85%; warranty 7y = 2y + 5y
+aferiy-p280,AFERIY,P280 Haven2800,2048,LiFePO4,2800,3600,1200,1800,true,10240,47.62,4000,80,7,10,,Weight from official 21.6kg; solar 2x600W; UPS stated <10ms; warranty 7y = 2y + 5y
+aferiy-p300,AFERIY,P300 Haven3000,2048,LiFePO4,3000,3600,1200,1800,true,10240,47.62,4000,,7,10,,Weight from official 21.6kg; solar 2x600W; warranty up to 7y (2y + 5y)
+aferiy-p310,AFERIY,P310 Haven3600,3840,LiFePO4,3600,,2000,2200,true,11520,92.59,4000,80,7,10,,Weight from official 42kg; warranty 7y = 2y + 5y
+xtorm-xp2w300,Xtorm,XP2W300 Smart Power Station 300W,204,LiFePO4,300,,,,false,,,3000,,,,,"Dutch brand; PowerBoost allows up to 500W devices by voltage reduction (not true surge, surge left blank); weight/inputs/UPS/warranty not confirmed on official page"
+xtorm-xp2w600,Xtorm,XP2W600 Smart Power Station 600W,512,LiFePO4,600,,,,false,,,3000,,,,,"Dutch brand; PowerBoost allows up to 1000W devices by voltage reduction (not true surge, surge left blank); weight/inputs/UPS/warranty not confirmed on official page"
+xtorm-xp2w1800,Xtorm,XP2W1800 Smart Pro Powerstation 1800W,1229,LiFePO4,1800,3000,400,1200,false,,42.77,3500,,,,,Dutch brand; weight 19.4kg per manufacturer manual
+kickass-kickcharge-1200-mkii,KickAss,KickCharge 1200 MKII,1120,LiFePO4,1200,2400,400,800,,,33.07,6000,,,10,,Australian brand; weight from official 15kg; UPS stated within 10ms; warranty/expansion not confirmed
+kickass-kickcharge-3000,KickAss,KickCharge 3000,2560,LiFePO4,3000,5000,800,2000,,,79.37,3000,,,10,,Australian brand; weight from official 36kg; surge 5000W for 300ms; cycle stated at 80% DOD (not capacity retention) so pct blank; UPS within 10ms
+itechworld-ps800,iTechworld,PS800,512,LiFePO4,800,,200,,false,,14.33,4000,,,,,Australian brand; weight from official 6.5kg; cycle stated at 80% DOD so pct blank
+itechworld-ps1800-pro,iTechworld,PS1800 PRO,1536,LiFePO4,2000,,,,true,4608,,4000,80,,10,,Australian brand; max 4608Wh with 2x EB1536 per official bundle page
+itechworld-ps2000,iTechworld,PS2000,2048,LiFePO4,2400,,500,,false,,,,,,10,,Australian brand
+itechworld-ps2800-pro,iTechworld,PS2800 PRO,2160,LiFePO4,2800,5600,1200,1800,,,,4000,80,,10,,Australian brand; solar 2x600W
+itechworld-ps3600-pro,iTechworld,PS3600 PRO,3840,LiFePO4,3600,7200,2000,,true,,,,,,10,,"Australian brand; expansion battery supported, max capacity not confirmed; UPS stated within 10ms"
