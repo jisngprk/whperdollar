@@ -975,9 +975,11 @@ def page_shell(title, description, path, body, fixture=False, extra_head="",
 <meta property="og:description" content="{esc(description)}">
 <meta property="og:url" content="{canonical}">
 <meta property="og:locale" content="{REGIONS[region]["og_locale"]}">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="{BASE_URL}/og.png">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{esc(title)}">
 <meta name="twitter:description" content="{esc(description)}">
+<meta name="twitter:image" content="{BASE_URL}/og.png">
 {robots}<link rel="stylesheet" href="/style.css">
 {jsonld_blocks(jsonld)}{extra_head}</head>
 <body>
@@ -3433,6 +3435,11 @@ def main(argv=None):
         f.write(CSS)
     with open(os.path.join(args.out, "app.js"), "w", encoding="utf-8") as f:
         f.write(JS)
+    _og=os.path.join(os.path.dirname(os.path.abspath(__file__)),"assets","og.png")
+    if os.path.exists(_og):
+        with open(_og,"rb") as _f: _b=_f.read()
+        with open(os.path.join(args.out,"og.png"),"wb") as _f: _f.write(_b)
+
 
     # Region split: US pages keep exactly the models they had before
     # (US offer or no offers at all); the UK section lists only models
