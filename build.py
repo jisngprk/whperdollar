@@ -1269,8 +1269,8 @@ numbers are computed</a></p>
     return page_shell(
         f"{p.name}{title_price} — $ per Usable Wh — WhPerDollar", desc,
         f"/models/{p.slug}/", body, fixture,
-        jsonld=[breadcrumb_schema([("Home", "/"), (p.name, f"/models/{p.slug}/")]),
-                product],
+        jsonld=[breadcrumb_schema([("Home", "/"), (p.name, f"/models/{p.slug}/")])]
+               + ([product] if p.price_visible else []),
         updated_label=f"price checked {checked_label(p)}")
 
 
