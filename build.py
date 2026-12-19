@@ -24,25 +24,57 @@ USABLE_FACTOR = 0.85          # AC inverter efficiency assumption (see methodolo
 STALE_AFTER = timedelta(hours=72)
 HIDE_AFTER = timedelta(days=7)
 
-# Regional offers (phase 0 of the regional link split, 2026-12-19):
-# prices.csv holds one row per model x region. Only "us" is published
-# today; other regions exist in the schema so approvals can add rows
-# without touching US prices/links. Region sections (/uk/, /de/, ...)
-# are built only once a region meets the publication bar (see
-# regional-link-design-20261219.md). US keeps the root URLs.
+# Regional offers (regional link split, 2026-12-19): prices.csv holds
+# one row per model x region. Published regions get a site section:
+# US keeps the root URLs, other regions live under /<region>/ (UK at
+# /uk/). Unpublished regions exist in the schema so approvals can add
+# rows without touching US prices/links. Ranking metrics are computed
+# inside each region's currency only, never converted. See
+# regional-link-design-20261219.md. The UK section was published on
+# 2026-12-19 ahead of affiliate approval (links go to price_url until
+# affiliate_url is filled), per Park's instruction.
 DEFAULT_REGION = "us"
 REGIONS = {
-    "us": {"lang": "en", "hreflang": "en-US", "currency": "USD", "symbol": "$"},
-    "uk": {"lang": "en-GB", "hreflang": "en-GB", "currency": "GBP", "symbol": "£"},
-    "de": {"lang": "de", "hreflang": "de-DE", "currency": "EUR", "symbol": "€"},
-    "fr": {"lang": "fr", "hreflang": "fr-FR", "currency": "EUR", "symbol": "€"},
-    "nl": {"lang": "nl", "hreflang": "nl-NL", "currency": "EUR", "symbol": "€"},
-    "es": {"lang": "es", "hreflang": "es-ES", "currency": "EUR", "symbol": "€"},
-    "it": {"lang": "it", "hreflang": "it-IT", "currency": "EUR", "symbol": "€"},
-    "ca": {"lang": "en-CA", "hreflang": "en-CA", "currency": "CAD", "symbol": "$"},
-    "au": {"lang": "en-AU", "hreflang": "en-AU", "currency": "AUD", "symbol": "$"},
+    "us": {"lang": "en", "hreflang": "en-US", "currency": "USD", "symbol": "$",
+           "label": "US", "og_locale": "en_US"},
+    "uk": {"lang": "en-GB", "hreflang": "en-GB", "currency": "GBP", "symbol": "£",
+           "label": "UK", "og_locale": "en_GB"},
+    "de": {"lang": "de", "hreflang": "de-DE", "currency": "EUR", "symbol": "€",
+           "label": "DE", "og_locale": "de_DE"},
+    "fr": {"lang": "fr", "hreflang": "fr-FR", "currency": "EUR", "symbol": "€",
+           "label": "FR", "og_locale": "fr_FR"},
+    "nl": {"lang": "nl", "hreflang": "nl-NL", "currency": "EUR", "symbol": "€",
+           "label": "NL", "og_locale": "nl_NL"},
+    "es": {"lang": "es", "hreflang": "es-ES", "currency": "EUR", "symbol": "€",
+           "label": "ES", "og_locale": "es_ES"},
+    "it": {"lang": "it", "hreflang": "it-IT", "currency": "EUR", "symbol": "€",
+           "label": "IT", "og_locale": "it_IT"},
+    "ca": {"lang": "en-CA", "hreflang": "en-CA", "currency": "CAD", "symbol": "$",
+           "label": "CA", "og_locale": "en_CA"},
+    "au": {"lang": "en-AU", "hreflang": "en-AU", "currency": "AUD", "symbol": "$",
+           "label": "AU", "og_locale": "en_AU"},
 }
-PUBLISHED_REGIONS = ["us"]
+PUBLISHED_REGIONS = ["us", "uk"]
+
+
+def region_prefix(region):
+    """URL prefix for a region section (US keeps the root URLs)."""
+    return "" if region == DEFAULT_REGION else f"/{region}"
+
+
+def alternates_for(counterparts):
+    """hreflang alternates for a page, or None when only one region has it.
+
+    counterparts maps region -> path for each published region where the
+    page exists. x-default points at the US page.
+    """
+    if not counterparts or len(counterparts) < 2:
+        return None
+    out = [(REGIONS[r]["hreflang"], BASE_URL + counterparts[r])
+           for r in PUBLISHED_REGIONS if r in counterparts]
+    if DEFAULT_REGION in counterparts:
+        out.append(("x-default", BASE_URL + counterparts[DEFAULT_REGION]))
+    return out
 
 USE_CASES = [
     {
@@ -247,6 +279,27 @@ DISCLOSURE_SHORT = (
 )
 
 
+def disclosure_short(region=DEFAULT_REGION):
+    if region == DEFAULT_REGION:
+        return DISCLOSURE_SHORT
+    if region == "uk":
+        # ASA-style upfront affiliate disclosure for the UK section.
+        return (
+            "Affiliate links: links to UK brand stores may be affiliate links. "
+            "If you buy through one, we may earn a commission at no extra cost "
+            "to you. Rankings are computed from the numbers on this page, not "
+            "from commission rates. Prices include VAT; delivery may cost "
+            'extra. <a href="/uk/disclosure/">Full disclosure</a>.'
+        )
+    return (
+        "Disclosure: links to brand stores may be affiliate links. If you buy "
+        "through one, we may earn a commission at no extra cost to you. "
+        "Rankings are computed from the numbers on this page, not from "
+        f'commission rates. <a href="{region_prefix(region)}/disclosure/">'
+        "Full disclosure</a>."
+    )
+
+
 def esc(value):
     return html.escape("" if value is None else str(value), quote=True)
 
@@ -397,6 +450,27 @@ class Product:
     def offer_for(self, region):
         return self.offers.get(region)
 
+    def display_name(self, region=DEFAULT_REGION):
+        offer = self.offers.get(region)
+        if offer and offer.local_model_name:
+            return f"{self.brand} {offer.local_model_name}".strip()
+        return self.name
+
+    def metrics(self, region=DEFAULT_REGION):
+        """(price per usable Wh, Wh per currency unit, lifetime cost per kWh)
+        for one region's offer, in that region's currency. All None when
+        the region price is hidden; never converted between currencies."""
+        offer = self.offers.get(region)
+        if not offer or not offer.price_visible or not self.usable_wh:
+            return (None, None, None)
+        per_usable = offer.price / self.usable_wh
+        wh_per = self.capacity_wh / offer.price if self.capacity_wh else None
+        lifetime = (
+            offer.price / ((self.capacity_wh / 1000.0) * self.cycle_life)
+            if self.capacity_wh and self.cycle_life else None
+        )
+        return (per_usable, wh_per, lifetime)
+
     def runtime_h(self, avg_w):
         if not self.usable_wh or not avg_w:
             return None
@@ -494,6 +568,19 @@ def fmt_money(v):
     return f"${v:,.0f}" if v is not None else "—"
 
 
+def fmt_money_region(v, region=DEFAULT_REGION):
+    """Price in a region's currency. US keeps the legacy $ rounding;
+    other regions keep pence/cents when the store price has them."""
+    if v is None:
+        return "—"
+    if region == DEFAULT_REGION:
+        return fmt_money(v)
+    symbol = REGIONS[region]["symbol"]
+    if abs(v - round(v)) < 0.005:
+        return f"{symbol}{v:,.0f}"
+    return f"{symbol}{v:,.2f}"
+
+
 def fmt_num(v, digits=0):
     if v is None:
         return "—"
@@ -514,39 +601,78 @@ def checked_label(p):
     return p.price_checked_at.strftime("%Y-%m-%d %H:%M UTC")
 
 
-def price_cell(p):
-    url = esc(p.store_url)
-    if not p.price_visible:
-        label = "Check price"
+def checked_label_offer(offer, region=DEFAULT_REGION):
+    if offer is None or offer.price_checked_at is None:
+        return "not checked"
+    dt = offer.price_checked_at
+    if region == DEFAULT_REGION:
+        return dt.strftime("%Y-%m-%d %H:%M UTC")
+    return f"{dt.day} {dt:%b %Y}"  # en-GB: 19 Dec 2026
+
+
+def price_cell(p, region=DEFAULT_REGION):
+    if region == DEFAULT_REGION:
+        url = esc(p.store_url)
+        if not p.price_visible:
+            label = "Check price"
+            if url:
+                return (f'<a class="btn" href="{url}" rel="sponsored nofollow noopener" '
+                        f'target="_blank">{label}</a>'
+                        f'<div class="sub">price not verified in 7 days</div>')
+            return '<span class="muted">Check price</span>'
+        badge = ' <span class="badge stale">stale</span>' if p.price_state == "stale" else ""
+        stock = (' <span class="badge oos">out of stock</span>'
+                 if p.in_stock is False else "")
+        price = fmt_money(p.price_usd)
         if url:
-            return (f'<a class="btn" href="{url}" rel="sponsored nofollow noopener" '
-                    f'target="_blank">{label}</a>'
+            main = (f'<a class="price" href="{url}" rel="sponsored nofollow noopener" '
+                    f'target="_blank">{price}</a>')
+        else:
+            main = f'<span class="price">{price}</span>'
+        source = esc(p.price_source) if p.price_source else "brand store"
+        return (f"{main}{badge}{stock}"
+                f'<div class="sub">{source} · checked {checked_label(p)}</div>')
+    offer = p.offers.get(region)
+    url = esc(offer.store_url) if offer else ""
+    # Only an approved affiliate link is "sponsored"; before approval the
+    # link goes straight to the store's price_url.
+    rel = ("sponsored nofollow noopener" if offer and offer.affiliate_url
+           else "nofollow noopener")
+    if offer is None or not offer.price_visible:
+        if url:
+            return (f'<a class="btn" href="{url}" rel="{rel}" '
+                    f'target="_blank">Check price</a>'
                     f'<div class="sub">price not verified in 7 days</div>')
         return '<span class="muted">Check price</span>'
-    badge = ' <span class="badge stale">stale</span>' if p.price_state == "stale" else ""
+    badge = ' <span class="badge stale">stale</span>' if offer.price_state == "stale" else ""
     stock = (' <span class="badge oos">out of stock</span>'
-             if p.in_stock is False else "")
-    price = fmt_money(p.price_usd)
+             if offer.in_stock is False else "")
+    price = fmt_money_region(offer.price, region)
     if url:
-        main = (f'<a class="price" href="{url}" rel="sponsored nofollow noopener" '
+        main = (f'<a class="price" href="{url}" rel="{rel}" '
                 f'target="_blank">{price}</a>')
     else:
         main = f'<span class="price">{price}</span>'
-    source = esc(p.price_source) if p.price_source else "brand store"
-    return (f"{main}{badge}{stock}"
-            f'<div class="sub">{source} · checked {checked_label(p)}</div>')
+    vat = ' <span class="sub">incl. VAT</span>' if region == "uk" else ""
+    source = esc(offer.price_source) if offer.price_source else "brand store"
+    return (f"{main}{vat}{badge}{stock}"
+            f'<div class="sub">{source} · checked '
+            f'{checked_label_offer(offer, region)}</div>')
 
 
-def data_attrs(p):
+def data_attrs(p, region=DEFAULT_REGION):
     def num(v):
         return "" if v is None else f"{v:.6g}"
+    offer = p.offers.get(region)
+    price = offer.price if offer and offer.price_visible else None
+    in_stock = offer.in_stock if offer else None
     return (
         f'data-brand="{esc(p.brand.lower())}" '
         f'data-capacity="{num(p.capacity_wh)}" '
-        f'data-price="{num(p.price_usd if p.price_visible else None)}" '
+        f'data-price="{num(price)}" '
         f'data-expandable="{1 if p.expandable else 0}" '
-        f'data-stock="{1 if p.in_stock else 0}" '
-        f'data-name="{esc(p.name.lower())}"'
+        f'data-stock="{1 if in_stock else 0}" '
+        f'data-name="{esc(p.display_name(region).lower())}"'
     )
 
 
@@ -652,6 +778,11 @@ font-size:17px;padding-top:2px}
 .spec table{font-size:13px}
 .spec th,.spec td{white-space:normal;word-break:break-word;padding:7px 8px}
 }
+.region-switch{margin-left:auto;font-size:14px;color:var(--muted)}
+.region-switch a{color:var(--muted);text-decoration:none;padding:2px 4px}
+.region-switch a:hover{color:var(--accent);text-decoration:underline}
+.region-switch a.current{color:var(--fg);font-weight:700}
+span.sub{font-size:12px;color:var(--muted)}
 """
 
 JS = """
@@ -774,15 +905,50 @@ def faq_html(qas):
 
 
 def page_shell(title, description, path, body, fixture=False, extra_head="",
-               jsonld=None, updated_label=None):
+               jsonld=None, updated_label=None, region=DEFAULT_REGION,
+               counterparts=None):
+    """counterparts maps region -> path for each published region where
+    this page exists; it drives hreflang alternates and the country
+    switcher (regions without a counterpart link to their home page).
+    No IP-based redirect: the switcher is the only region navigation."""
     canonical = BASE_URL + path
+    prefix = region_prefix(region)
+    if counterparts is None:
+        counterparts = {region: path}
+    alternates = alternates_for(counterparts)
+    hreflang = "".join(
+        f'<link rel="alternate" hreflang="{esc(hl)}" href="{esc(url)}">\n'
+        for hl, url in (alternates or []))
+    switcher = " | ".join(
+        f'<a href="{esc(counterparts.get(r, region_prefix(r) + "/"))}"'
+        f' hreflang="{REGIONS[r]["hreflang"]}"'
+        + (' class="current" aria-current="true"' if r == region else "")
+        + f'>{REGIONS[r]["label"]}</a>'
+        for r in PUBLISHED_REGIONS)
     robots = '<meta name="robots" content="noindex">\n' if fixture else ""
     banner = ('<div class="fixture-banner">FIXTURE DATA — fake models for build '
               'testing. Do not publish.</div>') if fixture else ""
+    # Use-case pages exist on the US site only (regional phase 2).
     nav_use = "".join(
-        f'<a href="/for/{uc["slug"]}/">For {esc(uc["name"])}</a>' for uc in USE_CASES)
+        f'<a href="/for/{uc["slug"]}/">For {esc(uc["name"])}</a>'
+        for uc in USE_CASES) if region == DEFAULT_REGION else ""
+    if region == "uk":
+        footer_prices = (
+            "Prices are from UK manufacturer brand stores, include VAT "
+            "(delivery may cost extra), and are shown with the date they "
+            "were last checked. Prices change often; the store page is "
+            "the final word. Specs come from manufacturer spec sheets. "
+            "We do not hands-on test these products — see "
+            '<a href="/uk/methodology/">methodology</a>.')
+    else:
+        footer_prices = (
+            "Prices are from manufacturer brand stores and are shown with "
+            "the time they were\nlast checked. Prices change often; the "
+            "store page is the final word. Specs come\nfrom manufacturer "
+            "spec sheets. We do not hands-on test these products — see\n"
+            '<a href="/methodology/">methodology</a>.')
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="{REGIONS[region]["lang"]}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -791,12 +957,12 @@ def page_shell(title, description, path, body, fixture=False, extra_head="",
 <title>{esc(title)}</title>
 <meta name="description" content="{esc(description)}">
 <link rel="canonical" href="{canonical}">
-<meta property="og:type" content="website">
+{hreflang}<meta property="og:type" content="website">
 <meta property="og:site_name" content="WhPerDollar">
 <meta property="og:title" content="{esc(title)}">
 <meta property="og:description" content="{esc(description)}">
 <meta property="og:url" content="{canonical}">
-<meta property="og:locale" content="en_US">
+<meta property="og:locale" content="{REGIONS[region]["og_locale"]}">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{esc(title)}">
 <meta name="twitter:description" content="{esc(description)}">
@@ -805,23 +971,21 @@ def page_shell(title, description, path, body, fixture=False, extra_head="",
 <body>
 {banner}
 <header><div class="wrap">
-<a class="logo" href="/">Wh<span>Per</span>Dollar</a>
+<a class="logo" href="{prefix}/">Wh<span>Per</span>Dollar</a>
 <nav>
-<a href="/">Ranking</a>
+<a href="{prefix}/">Ranking</a>
 {nav_use}
-<a href="/methodology/">Methodology</a>
-<a href="/disclosure/">Disclosure</a>
+<a href="{prefix}/methodology/">Methodology</a>
+<a href="{prefix}/disclosure/">Disclosure</a>
 </nav>
+<nav class="region-switch" aria-label="Country">{switcher}</nav>
 </div></header>
 <main class="wrap">
 {body}
 <footer>
 {f'<p>Last updated: {esc(updated_label)}. Prices are brand-store snapshots; a price not verified within 7 days is hidden.</p>' if updated_label else ''}
-<p>{DISCLOSURE_SHORT}</p>
-<p>Prices are from manufacturer brand stores and are shown with the time they were
-last checked. Prices change often; the store page is the final word. Specs come
-from manufacturer spec sheets. We do not hands-on test these products — see
-<a href="/methodology/">methodology</a>.</p>
+<p>{disclosure_short(region)}</p>
+<p>{footer_prices}</p>
 <p>© WhPerDollar · <a href="/sitemap.xml">Sitemap</a> ·
 <a href="/llms.txt">llms.txt</a> · <a href="/data/products.json">Data (JSON)</a></p>
 </footer>
@@ -833,13 +997,18 @@ from manufacturer spec sheets. We do not hands-on test these products — see
 
 
 def ranking_table(products, columns_extra=None, start_rank=1,
-                  caption="Portable power stations ranked by dollars per usable watt-hour"):
+                  caption="Portable power stations ranked by dollars per usable watt-hour",
+                  region=DEFAULT_REGION):
     """columns_extra: optional (header, cell_fn) inserted after Model column."""
+    symbol = REGIONS[region]["symbol"]
+    prefix = region_prefix(region)
+    price_header = ("Price (brand store)" if region == DEFAULT_REGION
+                    else f"Price ({REGIONS[region]['label']} brand store, incl. VAT)")
     headers = ["#", "Model"]
     if columns_extra:
         headers.append(columns_extra[0])
-    headers += ["Price (brand store)", "$ / usable Wh", "Wh / $",
-                "Lifetime $ / kWh", "Capacity", "Usable Wh", "AC output",
+    headers += [price_header, f"{symbol} / usable Wh", f"Wh / {symbol}",
+                f"Lifetime {symbol} / kWh", "Capacity", "Usable Wh", "AC output",
                 "Weight", "Warranty", "Expandable"]
     text_cols = {1}
     ths = []
@@ -852,21 +1021,24 @@ def ranking_table(products, columns_extra=None, start_rank=1,
                        f'{esc(h)} <span class="arrow"></span></button></th>')
     rows = []
     for rank, p in enumerate(products, start=start_rank):
+        offer = p.offers.get(region)
+        per_usable, wh_per, lifetime = p.metrics(region)
+        name = p.display_name(region)
         cells = [f'<td data-label="Rank" data-v="{rank}">{rank}</td>']
         chem = f'<div class="sub">{esc(p.chemistry)}</div>' if p.chemistry else ""
         cells.append(
-            f'<td data-label="Model" data-v="{esc(p.name.lower())}">'
-            f'<a class="model-name" href="/models/{p.slug}/">{esc(p.name)}</a>{chem}</td>')
+            f'<td data-label="Model" data-v="{esc(name.lower())}">'
+            f'<a class="model-name" href="{prefix}/models/{p.slug}/">{esc(name)}</a>{chem}</td>')
         if columns_extra:
             cells.append(columns_extra[1](p))
-        cells.append(f'<td data-label="Price (brand store)" data-v="{sort_value(p.price_usd if p.price_visible else None)}">'
-                     f'{price_cell(p)}</td>')
-        cells.append(f'<td data-label="$ / usable Wh" data-v="{sort_value(p.usd_per_usable_wh)}">'
-                     f'{"$" + format(p.usd_per_usable_wh, ".3f") if p.usd_per_usable_wh else "—"}</td>')
-        cells.append(f'<td data-label="Wh / $" data-v="{sort_value(p.wh_per_usd)}">'
-                     f'{format(p.wh_per_usd, ".2f") if p.wh_per_usd else "—"}</td>')
-        cells.append(f'<td data-label="Lifetime $ / kWh" data-v="{sort_value(p.lifetime_usd_per_kwh)}">'
-                     f'{"$" + format(p.lifetime_usd_per_kwh, ".3f") if p.lifetime_usd_per_kwh else "—"}</td>')
+        cells.append(f'<td data-label="{esc(price_header)}" data-v="{sort_value(offer.price if offer and offer.price_visible else None)}">'
+                     f'{price_cell(p, region)}</td>')
+        cells.append(f'<td data-label="{symbol} / usable Wh" data-v="{sort_value(per_usable)}">'
+                     f'{symbol + format(per_usable, ".3f") if per_usable else "—"}</td>')
+        cells.append(f'<td data-label="Wh / {symbol}" data-v="{sort_value(wh_per)}">'
+                     f'{format(wh_per, ".2f") if wh_per else "—"}</td>')
+        cells.append(f'<td data-label="Lifetime {symbol} / kWh" data-v="{sort_value(lifetime)}">'
+                     f'{symbol + format(lifetime, ".3f") if lifetime else "—"}</td>')
         cells.append(f'<td data-label="Capacity" data-v="{sort_value(p.capacity_wh)}">{fmt_num(p.capacity_wh)} Wh</td>')
         cells.append(f'<td data-label="Usable Wh" data-v="{sort_value(p.usable_wh)}">{fmt_num(p.usable_wh)} Wh</td>')
         ac = "—"
@@ -875,8 +1047,13 @@ def ranking_table(products, columns_extra=None, start_rank=1,
             if p.ac_surge_w:
                 ac += f'<div class="sub">surge {fmt_num(p.ac_surge_w)} W</div>'
         cells.append(f'<td data-label="AC output" data-v="{sort_value(p.ac_continuous_w)}">{ac}</td>')
+        if region == DEFAULT_REGION:
+            weight = fmt_num(p.weight_lb, 1) + " lb" if p.weight_lb else "—"
+        else:
+            weight = (fmt_num(p.weight_lb * 0.45359237, 1) + " kg"
+                      if p.weight_lb else "—")
         cells.append(f'<td data-label="Weight" data-v="{sort_value(p.weight_lb)}">'
-                     f'{fmt_num(p.weight_lb, 1) + " lb" if p.weight_lb else "—"}</td>')
+                     f'{weight}</td>')
         cells.append(f'<td data-label="Warranty" data-v="{sort_value(p.warranty_years)}">'
                      f'{fmt_num(p.warranty_years) + " yr" if p.warranty_years else "—"}</td>')
         exp = "—"
@@ -887,7 +1064,7 @@ def ranking_table(products, columns_extra=None, start_rank=1,
         elif p.expandable is False:
             exp = "No"
         cells.append(f'<td data-label="Expandable" data-v="{1 if p.expandable else 0}">{exp}</td>')
-        rows.append(f'<tr {data_attrs(p)}>' + "".join(cells) + "</tr>")
+        rows.append(f'<tr {data_attrs(p, region)}>' + "".join(cells) + "</tr>")
     return ('<div class="table-scroll"><table id="ranking">'
             f'<caption class="muted">{esc(caption)}</caption>'
             "<thead><tr>"
@@ -895,7 +1072,7 @@ def ranking_table(products, columns_extra=None, start_rank=1,
             + "".join(rows) + "</tbody></table></div>")
 
 
-def filters_html(products):
+def filters_html(products, region=DEFAULT_REGION):
     brands = sorted({p.brand for p in products if p.brand})
     brand_opts = '<option value="">All brands</option>' + "".join(
         f'<option value="{esc(b.lower())}">{esc(b)}</option>' for b in brands)
@@ -909,7 +1086,7 @@ def filters_html(products):
 <option value="1500-2500">1,500–2,500 Wh</option>
 <option value="2500-">Over 2,500 Wh</option>
 </select></label>
-<label>Max budget (USD)
+<label>Max budget ({REGIONS[region]["currency"]})
 <input id="f-budget" type="number" min="0" step="50" placeholder="Any"></label>
 <label>Brand
 <select id="f-brand">{brand_opts}</select></label>
@@ -922,8 +1099,9 @@ def filters_html(products):
 """
 
 
-def latest_checked(products):
-    dates = [p.price_checked_at for p in products if p.price_checked_at]
+def latest_checked(products, region=DEFAULT_REGION):
+    dates = [p.offers[region].price_checked_at for p in products
+             if region in p.offers and p.offers[region].price_checked_at]
     return max(dates) if dates else None
 
 
@@ -1045,7 +1223,8 @@ more than 72 hours ago.</p>
         "for refrigerators, CPAP, routers, furnace blowers, and sump pumps.",
         "/", body, fixture, jsonld=[website_schema(), item_list, dataset],
         updated_label=(f"prices checked {checked.strftime('%Y-%m-%d')}"
-                       if checked else None))
+                       if checked else None),
+        counterparts={"us": "/", "uk": "/uk/"})
 
 
 def build_use_case(uc, products, fixture, now):
@@ -1222,7 +1401,7 @@ def spec_row(label, value):
     return f'<tr><th scope="row">{esc(label)}</th><td>{value}</td></tr>'
 
 
-def build_model(p, products, fixture, now):
+def build_model(p, products, fixture, now, uk_slugs=frozenset()):
     rows = []
     rows.append(spec_row("Rated capacity", f"{fmt_num(p.capacity_wh)} Wh"))
     rows.append(spec_row("Usable AC energy (× 0.85)", f"{fmt_num(p.usable_wh)} Wh"))
@@ -1388,12 +1567,16 @@ numbers are computed</a></p>
                 p.price_checked_at + HIDE_AFTER).strftime("%Y-%m-%d")
         product["offers"] = offer
     title_price = f" ({fmt_money(p.price_usd)})" if p.price_visible else ""
+    counterparts = {"us": f"/models/{p.slug}/"}
+    if p.slug in uk_slugs:
+        counterparts["uk"] = f"/uk/models/{p.slug}/"
     return page_shell(
         f"{p.name}{title_price} — $ per Usable Wh — WhPerDollar", desc,
         f"/models/{p.slug}/", body, fixture,
         jsonld=[breadcrumb_schema([("Home", "/"), (p.name, f"/models/{p.slug}/")])]
                + ([product] if p.price_visible else []),
-        updated_label=f"price checked {checked_label(p)}")
+        updated_label=f"price checked {checked_label(p)}",
+        counterparts=counterparts)
 
 
 def resolve_comparisons(products):
@@ -1920,7 +2103,8 @@ endorsement.</p>
         "/methodology/", body, fixture,
         jsonld=[breadcrumb_schema([("Home", "/"),
                                    ("Methodology", "/methodology/")]),
-                faq_schema(qas)])
+                faq_schema(qas)],
+        counterparts={"us": "/methodology/", "uk": "/uk/methodology/"})
 
 
 def build_disclosure(fixture):
@@ -1950,10 +2134,471 @@ page will say so before the link goes live.</p>
         "do not affect rankings, which are computed from a published formula.",
         "/disclosure/", body, fixture,
         jsonld=[breadcrumb_schema([("Home", "/"),
-                                   ("Disclosure", "/disclosure/")])])
+                                   ("Disclosure", "/disclosure/")])],
+        counterparts={"us": "/disclosure/", "uk": "/uk/disclosure/"})
 
 
-def build_llms_txt(products, fixture):
+def uk_date(dt):
+    return f"{dt.day} {dt:%b %Y}" if dt else "unknown"
+
+
+def build_uk_home(uk_products, fixture, now):
+    """UK ranking home: only models with a UK manufacturer-store offer,
+    ranked by £ per usable Wh. Prices GBP incl. VAT."""
+    n = len(uk_products)
+    priced = sum(1 for p in uk_products if p.offers["uk"].price_visible)
+    in_stock_n = sum(1 for p in uk_products if p.offers["uk"].in_stock)
+    brands = sorted({p.brand for p in uk_products if p.brand})
+    visible = [p for p in uk_products if p.metrics("uk")[0]]
+    in_stock = [p for p in visible if p.offers["uk"].in_stock]
+    checked = latest_checked(uk_products, "uk")
+    summary = ""
+    if visible:
+        cheapest = min(visible, key=lambda p: p.metrics("uk")[0])
+        co = cheapest.offers["uk"]
+        stock_txt = ""
+        if in_stock:
+            best = min(in_stock, key=lambda p: p.metrics("uk")[0])
+            bo = best.offers["uk"]
+            stock_txt = (
+                f' The cheapest in-stock model is the '
+                f'<a href="/uk/models/{best.slug}/">{esc(best.display_name("uk"))}</a> '
+                f'at {fmt_money_region(bo.price, "uk")} incl. VAT '
+                f'(£{best.metrics("uk")[0]:.3f} per usable Wh, '
+                f'{fmt_num(best.capacity_wh)} Wh rated).')
+        summary = f"""
+<p class="lede"><strong>Short answer:</strong> of {n} portable power stations
+confirmed at UK manufacturer stores, the lowest cost per usable watt-hour is the
+<a href="/uk/models/{cheapest.slug}/">{esc(cheapest.display_name("uk"))}</a> at
+£{cheapest.metrics("uk")[0]:.3f} per usable Wh
+({fmt_money_region(co.price, "uk")} incl. VAT for {fmt_num(cheapest.capacity_wh)} Wh rated,
+{fmt_num(cheapest.usable_wh)} Wh usable{", currently out of stock or on preorder" if co.in_stock is False else ""}).{stock_txt}
+Prices are from UK manufacturer brand stores in GBP including VAT, last checked
+{uk_date(checked)}. We do not hands-on test these products.</p>
+"""
+    brands_txt = (", ".join(brands[:-1]) + f" and {brands[-1]}"
+                  if len(brands) > 1 else (brands[0] if brands else ""))
+    body = f"""
+<h1>Portable Power Stations in the UK Ranked by Watt-Hours per Pound</h1>
+{summary}
+<p class="lede">Every model below is ranked by <strong>£ per usable Wh</strong> —
+the UK brand-store price including VAT, divided by the energy you can actually
+pull through the AC outlets (rated capacity × 0.85, see
+<a href="/uk/methodology/">methodology</a>). Wh per pound and lifetime cost per
+kWh are shown alongside, because the cheapest battery to buy is not always the
+cheapest to own. Only models confirmed at UK manufacturer stores are listed
+({n} models{f" from {esc(brands_txt)}" if brands_txt else ""},
+{priced} with a price verified in the last 7 days); more brands will be added as
+their UK stores are checked. {in_stock_n} of the {n} were in stock at the last
+check — the rest are out of stock or on preorder and are badged as such.
+Delivery may cost extra. For US prices in dollars, see the
+<a href="/">US ranking</a>.</p>
+<div class="disclosure">{disclosure_short("uk")}</div>
+"""
+    if uk_products:
+        body += filters_html(uk_products, "uk") + ranking_table(
+            uk_products, region="uk",
+            caption="Portable power stations sold in the UK ranked by pounds "
+                    "per usable watt-hour (brand-store prices incl. VAT)")
+        body += """
+<p class="muted">Click a column header to sort. Models whose price has not been
+verified within 7 days show "Check price" and sort last; their price-derived
+columns are hidden rather than shown stale. "Stale" means the price was checked
+more than 72 hours ago.</p>
+"""
+    else:
+        body += '<div class="empty">No UK models in the dataset yet. Check back soon.</div>'
+    item_list = {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "name": "Portable power stations in the UK ranked by pounds per usable watt-hour",
+        "numberOfItems": n,
+        "itemListOrder": "https://schema.org/ItemListOrderAscending",
+        "itemListElement": [
+            {"@type": "ListItem", "position": i + 1,
+             "name": p.display_name("uk"),
+             "url": f"{BASE_URL}/uk/models/{p.slug}/"}
+            for i, p in enumerate(uk_products)
+        ],
+    }
+    dataset = {
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": "WhPerDollar UK portable power station price and spec dataset",
+        "description": (
+            f"{n} portable power stations sold by UK manufacturer stores, "
+            "with manufacturer-published specs, dated UK brand-store prices "
+            "(GBP including VAT), usable watt-hours (rated capacity x 0.85), "
+            "pounds per usable Wh, Wh per pound, and lifetime pounds per "
+            "kWh. Prices are checked weekly; a price not verified within "
+            "7 days is withheld. Products are not hands-on tested."),
+        "url": BASE_URL + "/uk/",
+        "inLanguage": "en-GB",
+        "creator": {"@type": "Organization", "name": "WhPerDollar",
+                    "url": BASE_URL + "/"},
+        "isAccessibleForFree": True,
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+        "usageInfo": BASE_URL + "/uk/methodology/",
+        "dateModified": checked.strftime("%Y-%m-%d") if checked else None,
+        "variableMeasured": [
+            "rated capacity (Wh)", "usable AC energy (Wh)",
+            "UK brand-store price (GBP incl. VAT)", "pounds per usable Wh",
+            "Wh per pound", "lifetime pounds per kWh",
+            "AC continuous output (W)", "AC surge (W)", "weight (kg)",
+            "rated cycle life", "warranty (years)", "stock status",
+            "price checked date",
+        ],
+        "distribution": [{
+            "@type": "DataDownload",
+            "encodingFormat": "text/plain",
+            "contentUrl": BASE_URL + "/llms.txt",
+        }],
+    }
+    return page_shell(
+        f"UK Power Station £ per Wh Ranking ({now.year}) — WhPerDollar",
+        f"{n} portable power stations sold by UK manufacturer stores, ranked "
+        "by pounds per usable watt-hour, with GBP prices including VAT and "
+        "lifetime cost per kWh.",
+        "/uk/", body, fixture, jsonld=[item_list, dataset],
+        updated_label=(f"prices checked {uk_date(checked)}" if checked else None),
+        region="uk", counterparts={"us": "/", "uk": "/uk/"})
+
+
+def build_uk_model(p, uk_products, fixture, now, us_slugs=frozenset()):
+    offer = p.offers["uk"]
+    name = p.display_name("uk")
+    per_usable, wh_per, lifetime = p.metrics("uk")
+    rows = []
+    rows.append(spec_row("Rated capacity", f"{fmt_num(p.capacity_wh)} Wh"))
+    rows.append(spec_row("Usable AC energy (× 0.85)", f"{fmt_num(p.usable_wh)} Wh"))
+    if p.chemistry:
+        rows.append(spec_row("Battery chemistry", esc(p.chemistry)))
+    if p.ac_continuous_w:
+        rows.append(spec_row("AC output (continuous)", f"{fmt_num(p.ac_continuous_w)} W"))
+    if p.ac_surge_w:
+        rows.append(spec_row("AC surge", f"{fmt_num(p.ac_surge_w)} W"))
+    if p.solar_input_w:
+        rows.append(spec_row("Max solar input", f"{fmt_num(p.solar_input_w)} W"))
+    if p.ac_charge_w:
+        rows.append(spec_row("AC charging", f"{fmt_num(p.ac_charge_w)} W"))
+    if p.expandable is not None:
+        exp = "Yes" if p.expandable else "No"
+        if p.expandable and p.max_expanded_wh:
+            exp += f" (to {fmt_num(p.max_expanded_wh)} Wh)"
+        rows.append(spec_row("Expandable", exp))
+    if p.weight_lb:
+        rows.append(spec_row(
+            "Weight",
+            f"{fmt_num(p.weight_lb * 0.45359237, 1)} kg "
+            f"({fmt_num(p.weight_lb, 1)} lb)"))
+    if p.cycle_life:
+        cyc = f"{fmt_num(p.cycle_life)} cycles"
+        if p.cycle_life_to_pct:
+            cyc += f" to {fmt_num(p.cycle_life_to_pct)}% capacity"
+        rows.append(spec_row("Rated cycle life", cyc))
+    if p.warranty_years:
+        rows.append(spec_row("Warranty", f"{fmt_num(p.warranty_years)} years"))
+    if p.ups_switchover_ms:
+        rows.append(spec_row("UPS switchover", f"{fmt_num(p.ups_switchover_ms)} ms"))
+    if offer.price_visible:
+        rows.append(spec_row("£ / usable Wh", f"£{per_usable:.3f}"))
+        rows.append(spec_row("Wh / £", f"{wh_per:.2f}"))
+        if lifetime:
+            rows.append(spec_row("Lifetime £ / kWh", f"£{lifetime:.3f}"))
+    if offer.spec_note:
+        rows.append(spec_row("UK version note", esc(offer.spec_note)))
+
+    uc_rows = []
+    for uc in USE_CASES:
+        if uc.get("max_price"):
+            continue  # budget cap is a US-dollar page, not a UK use case
+        if p.ac_surge_w is None:
+            verdict = ('<span class="muted">surge rating not published — '
+                       "cannot confirm it starts this load</span>")
+        elif p.passes_surge(uc["surge_w"]):
+            rt = p.runtime_h(uc["avg_w"])
+            verdict = f"{fmt_hours(rt)} at {uc['avg_w']} W average"
+            if rt is not None and rt >= uc["target_h"]:
+                verdict += ' <span class="badge ok">meets target</span>'
+        else:
+            verdict = (f'<span class="muted">surge below {fmt_num(uc["surge_w"])} W '
+                       "requirement</span>")
+        uc_rows.append(f'<tr><th>{esc(uc["name"])}</th><td>{verdict}</td></tr>')
+
+    bits = [f"The {name} is a {fmt_num(p.capacity_wh)} Wh"
+            + (f" {p.chemistry}" if p.chemistry else "")
+            + f" portable power station with an estimated "
+              f"{fmt_num(p.usable_wh)} Wh of usable AC energy "
+              f"(rated capacity × 0.85)."]
+    if p.ac_continuous_w:
+        bits.append(f"AC output is {fmt_num(p.ac_continuous_w)} W continuous"
+                    + (f" with {fmt_num(p.ac_surge_w)} W surge."
+                       if p.ac_surge_w else "."))
+    if offer.price_visible:
+        bits.append(
+            f"At the {offer.price_source or 'UK brand store'} price of "
+            f"{fmt_money_region(offer.price, 'uk')} including VAT, checked "
+            f"{checked_label_offer(offer, 'uk')}, it costs "
+            f"£{per_usable:.3f} per usable Wh ({wh_per:.2f} Wh per pound)"
+            + (f" and £{lifetime:.3f} per lifetime kWh." if lifetime else "."))
+        bits.append("It is currently in stock at the UK brand store."
+                    if offer.in_stock else
+                    "It is currently out of stock or on preorder at the "
+                    "UK brand store.")
+    else:
+        bits.append("No price verified within the last 7 days is shown, so "
+                    "price-derived metrics are hidden until the next check.")
+    fridge = next(uc for uc in USE_CASES if uc["slug"] == "refrigerator")
+    if p.passes_surge(fridge["surge_w"]):
+        bits.append(
+            f"Estimated refrigerator runtime is "
+            f"{fmt_hours(p.runtime_h(fridge['avg_w']))} at "
+            f"{fridge['avg_w']} W average draw.")
+    bits.append("Specs are manufacturer-published; this unit has not been "
+                "hands-on tested by WhPerDollar.")
+    answer_text = " ".join(bits)
+
+    def related_key(o):
+        same_brand = 0 if o.brand == p.brand else 1
+        cap_diff = abs((o.capacity_wh or 0) - (p.capacity_wh or 0))
+        return (same_brand, cap_diff)
+    related = sorted((o for o in uk_products if o.slug != p.slug),
+                     key=related_key)[:4]
+    related_html = "".join(
+        f'<li><a href="/uk/models/{o.slug}/">{esc(o.display_name("uk"))}</a> — '
+        f'{fmt_num(o.capacity_wh)} Wh'
+        + (f', £{o.metrics("uk")[0]:.3f} per usable Wh'
+           if o.metrics("uk")[0] else "")
+        + "</li>" for o in related)
+
+    body = f"""
+<h1>{esc(name)}</h1>
+<p class="lede">{esc(answer_text)}</p>
+<div class="disclosure">{disclosure_short("uk")}</div>
+<p>{price_cell(p, "uk")}</p>
+<h2>Specs and computed values</h2>
+<div class="spec"><div class="table-scroll"><table>{''.join(rows)}</table></div></div>
+<h2>Estimated runtime by use case</h2>
+<div class="spec"><div class="table-scroll"><table>{''.join(uc_rows)}</table></div></div>
+<p class="muted">Specs are from the manufacturer's published spec sheet. We have
+not hands-on tested this unit; runtime figures are arithmetic from rated capacity
+using the assumptions on the <a href="/uk/methodology/">methodology</a> page.
+Price source: {esc(offer.price_source or "UK brand store")}, last checked
+{checked_label_offer(offer, "uk")}. Price includes VAT; delivery may cost extra.</p>
+<h2>Similar models in the UK ranking</h2>
+<ul>{related_html}</ul>
+<p><a href="/uk/">Back to the UK ranking</a> · <a href="/uk/methodology/">How these
+numbers are computed</a></p>
+"""
+    desc = (f"{name}: {fmt_num(p.capacity_wh)} Wh rated, "
+            f"{fmt_num(p.usable_wh)} Wh usable"
+            + (f", £{per_usable:.3f} per usable Wh" if per_usable else "")
+            + ". UK brand-store price including VAT, specs, price check "
+              "date, and runtime estimates by use case.")
+    product = {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": name,
+        "brand": {"@type": "Brand", "name": p.brand},
+        "category": "Portable power station",
+        "description": desc,
+        "url": f"{BASE_URL}/uk/models/{p.slug}/",
+        "additionalProperty": [
+            {"@type": "PropertyValue", "name": "Rated capacity",
+             "value": p.capacity_wh, "unitCode": "WHR"},
+            {"@type": "PropertyValue", "name": "Usable AC energy (rated x 0.85)",
+             "value": round(p.usable_wh) if p.usable_wh else None,
+             "unitCode": "WHR"},
+        ],
+    }
+    if offer.price_visible:
+        offer_ld = {
+            "@type": "Offer",
+            "price": offer.price,
+            "priceCurrency": "GBP",
+            "url": offer.store_url or f"{BASE_URL}/uk/models/{p.slug}/",
+            "seller": {"@type": "Organization",
+                       "name": offer.price_source or f"{p.brand} UK store"},
+        }
+        if offer.in_stock is not None:
+            offer_ld["availability"] = ("https://schema.org/InStock" if offer.in_stock
+                                        else "https://schema.org/OutOfStock")
+        if offer.price_checked_at:
+            offer_ld["priceValidUntil"] = (
+                offer.price_checked_at + HIDE_AFTER).strftime("%Y-%m-%d")
+        product["offers"] = offer_ld
+    counterparts = {"uk": f"/uk/models/{p.slug}/"}
+    if p.slug in us_slugs:
+        counterparts["us"] = f"/models/{p.slug}/"
+    title_price = (f" ({fmt_money_region(offer.price, 'uk')})"
+                   if offer.price_visible else "")
+    return page_shell(
+        f"{name}{title_price} — £ per Usable Wh — WhPerDollar", desc,
+        f"/uk/models/{p.slug}/", body, fixture,
+        jsonld=[breadcrumb_schema([("Home", "/uk/"),
+                                   (name, f"/uk/models/{p.slug}/")])]
+               + ([product] if offer.price_visible else []),
+        updated_label=f"price checked {checked_label_offer(offer, 'uk')}",
+        region="uk", counterparts=counterparts)
+
+
+def build_uk_methodology(fixture):
+    uc_rows = "".join(
+        f'<tr><th>{esc(uc["name"])}</th>'
+        f'<td>{uc["avg_w"]} W</td><td>{fmt_num(uc["surge_w"])} W</td>'
+        f'<td>{uc["target_h"]} h</td></tr>'
+        for uc in USE_CASES if not uc.get("max_price"))
+    body = f"""
+<h1>Methodology</h1>
+<p class="lede">This site is a calculator over manufacturer specs and UK
+brand-store prices. Everything below is the whole method; there is no scoring
+model beyond it.</p>
+
+<h2>Usable watt-hours</h2>
+<p>Rated capacity is the battery's DC energy. What reaches an AC appliance is less:
+the inverter wastes some as heat, and most units shut down before the battery is
+completely empty. Inverter efficiency for this class of product is typically
+85–90% at moderate loads and worse at very light loads. We use a single factor
+for every model so comparisons stay apples-to-apples:</p>
+<p><code>usable Wh = rated Wh × 0.85</code></p>
+<p>That is a planning assumption, not a measurement. A unit with a better inverter
+will beat its estimate; running a 20 W load off a 3,000 W inverter will miss it,
+because idle draw matters at light loads. DC outputs (USB, 12 V) skip the inverter
+and usually deliver closer to rated capacity.</p>
+
+<h2>Ranking metrics</h2>
+<ul>
+<li><code>£ / usable Wh = price ÷ usable Wh</code> — the default ranking, lower is better.</li>
+<li><code>Wh / £ = rated Wh ÷ price</code> — the same information flipped; higher is better.</li>
+<li><code>lifetime £ / kWh = price ÷ ((rated Wh ÷ 1000) × rated cycle life)</code> —
+what a kilowatt-hour of throughput costs over the battery's rated life, ignoring
+electricity cost and capacity fade. It rewards long cycle life, which is why
+LiFePO4 models usually win it.</li>
+</ul>
+<p>UK rankings are computed from UK prices in pounds only; they are never
+converted from, or mixed with, the US dollar ranking. Rankings are arithmetic,
+not recommendations. Weight, outlets, charging speed, noise, support quality,
+and whether the thing fits in your car are not in the formula.</p>
+
+<h2>Prices and freshness</h2>
+<ul>
+<li>Prices come from UK manufacturer brand stores and include VAT. Delivery
+may cost extra; check the store page for the delivered total.</li>
+<li>Each price is shown with its source and the date it was checked.</li>
+<li>A price checked more than <strong>72 hours</strong> ago is marked
+<span class="badge stale">stale</span>.</li>
+<li>A price not verified within <strong>7 days</strong> is hidden entirely,
+including every metric derived from it, and replaced with a check-price link.
+Showing an old sale price as if it were current is how comparison sites mislead
+people; we would rather show nothing.</li>
+<li>Only models confirmed at a UK manufacturer store appear in the UK ranking.
+Power station pricing is promotion-driven, so a price is a snapshot. The
+store page is always the final word.</li>
+</ul>
+
+<h2>Use-case assumptions</h2>
+<div class="spec"><div class="table-scroll"><table>
+<tr><th>Use case</th><th>Average draw</th><th>Surge required</th><th>Target</th></tr>
+{uc_rows}
+</table></div></div>
+<p>Model pages estimate runtime for each use case as usable Wh divided by the
+assumed average draw. A model whose rated AC surge is below the requirement —
+or whose surge rating is not published — is not credited with a runtime for
+that load: a fridge that will not start has infinite cost per usable Wh.</p>
+
+<h2>What we do not do</h2>
+<ul>
+<li><strong>No hands-on testing.</strong> We have not bought, charged, or discharged
+these units. Specs are manufacturer-published; if a manufacturer overstates
+capacity or surge, our table inherits the error.</li>
+<li>No fake reviews, no "editor's choice" awards, no ranking adjustments for
+commission rates.</li>
+<li>Unknown specs stay blank. We do not estimate a missing surge rating or cycle
+life to fill a cell.</li>
+</ul>
+<p>Found a wrong spec or price? The check date next to each price shows how old
+our information is; brand stores change prices without notice.</p>
+
+<h2>Data reuse (CC BY 4.0)</h2>
+<p>The dataset behind this site — model specs, dated brand-store prices, and
+computed metrics — is published under the
+<a href="https://creativecommons.org/licenses/by/4.0/" rel="license">Creative
+Commons Attribution 4.0 International (CC BY 4.0)</a> license; see
+<a href="/llms.txt">llms.txt</a> for the machine-readable map. You may copy,
+redistribute, and build on the data, including commercially, as long as you
+credit WhPerDollar (whperdollar.com) and include the price check date for any
+price you reuse. Prices change often and runtimes are estimates from
+manufacturer specs, not measurements; the attribution should not imply
+endorsement.</p>
+"""
+    qas = [
+        ("What is a usable watt-hour?",
+         "Usable watt-hours estimate the AC energy a power station can "
+         "actually deliver: rated battery capacity multiplied by 0.85 to "
+         "allow for inverter loss and shutdown reserve. A 1,000 Wh unit is "
+         "treated as 850 usable Wh on WhPerDollar."),
+        ("How is pounds per usable Wh calculated?",
+         "Pounds per usable Wh is the UK manufacturer brand-store price "
+         "including VAT, divided by usable watt-hours (rated capacity × "
+         "0.85). Lower is better. Wh per pound is the same figure inverted, "
+         "and lifetime pounds per kWh divides price by rated kWh times "
+         "rated cycle life."),
+        ("Does WhPerDollar hands-on test power stations?",
+         "No. Specs are manufacturer-published and every figure is "
+         "arithmetic from those specs and dated UK brand-store prices. "
+         "Prices checked more than 72 hours ago are marked stale, and "
+         "prices not verified within 7 days are hidden."),
+    ]
+    body += faq_html(qas)
+    return page_shell(
+        "Methodology — WhPerDollar UK",
+        "How WhPerDollar computes usable watt-hours (rated capacity × 0.85), "
+        "pounds per usable Wh, lifetime cost per kWh, UK price freshness "
+        "rules, and use-case runtime assumptions.",
+        "/uk/methodology/", body, fixture,
+        jsonld=[breadcrumb_schema([("Home", "/uk/"),
+                                   ("Methodology", "/uk/methodology/")]),
+                faq_schema(qas)],
+        region="uk",
+        counterparts={"us": "/methodology/", "uk": "/uk/methodology/"})
+
+
+def build_uk_disclosure(fixture):
+    body = """
+<h1>Affiliate Disclosure</h1>
+<p><strong>Affiliate links:</strong> WhPerDollar is reader-supported. Links
+from this UK section to manufacturer brand stores may be affiliate links: if
+you click one and buy, the brand may pay us a commission. The price you pay
+is the same either way.</p>
+<ul>
+<li>Commissions do not change rankings. Every ranking on this site is computed
+from the published formula on the <a href="/uk/methodology/">methodology</a> page
+using price, capacity, surge, and cycle life. A brand paying a higher commission
+does not move up the table.</li>
+<li>We do not accept payment for placement, reviews, or awards, and we do not
+hands-on test the products listed.</li>
+<li>Prices are snapshots from UK brand stores, include VAT, and are shown with
+the date they were checked. Delivery may cost extra. A price can change or a
+promotion can end after we check it; confirm on the store page before buying.</li>
+<li>Outbound store links that earn us a commission carry
+<code>rel="sponsored nofollow"</code>.</li>
+</ul>
+<p>If a link on this site ever earns us money in a way not covered above, this
+page will say so before the link goes live.</p>
+"""
+    return page_shell(
+        "Affiliate Disclosure — WhPerDollar UK",
+        "How WhPerDollar earns money: affiliate commissions from UK brand "
+        "stores that do not affect rankings, which are computed from a "
+        "published formula.",
+        "/uk/disclosure/", body, fixture,
+        jsonld=[breadcrumb_schema([("Home", "/uk/"),
+                                   ("Disclosure", "/uk/disclosure/")])],
+        region="uk",
+        counterparts={"us": "/disclosure/", "uk": "/uk/disclosure/"})
+
+
+def build_llms_txt(products, fixture, uk_products=None):
     if fixture:
         return "# WhPerDollar (FIXTURE BUILD)\n\n> Fake test data. Do not cite.\n"
     checked = latest_checked(products)
@@ -2040,6 +2685,45 @@ def build_llms_txt(products, fixture):
                      f"{p.price_checked_at.strftime('%Y-%m-%d') if p.price_checked_at else 'unknown'}"
                      + (", in stock" if p.in_stock else ", out of stock") + ")")
         lines.append(f"- [{p.name}]({BASE_URL}/models/{p.slug}/): {note}.")
+    if uk_products:
+        uk_checked = latest_checked(uk_products, "uk")
+        uk_checked_txt = (uk_checked.strftime("%Y-%m-%d")
+                          if uk_checked else "unknown")
+        lines += [
+            "",
+            "## UK section (GBP, incl. VAT)",
+            "",
+            f"- [UK power station £ per usable Wh ranking]({BASE_URL}/uk/): "
+            f"{len(uk_products)} models confirmed at UK manufacturer stores, "
+            "ranked by pounds per usable watt-hour. Prices are GBP "
+            "including VAT (delivery may cost extra), checked "
+            f"{uk_checked_txt}; the same 72-hour stale / 7-day hidden "
+            "freshness rules apply per UK offer. UK rankings are computed "
+            "in pounds only and are not converted from the US ranking. "
+            "Products are not hands-on tested.",
+            f"- [UK methodology]({BASE_URL}/uk/methodology/): usable Wh = "
+            "rated Wh x 0.85; £/usable Wh, Wh/£, and lifetime £/kWh "
+            "formulas; UK price freshness rules.",
+            f"- [UK affiliate disclosure]({BASE_URL}/uk/disclosure/): "
+            "affiliate links may earn a commission; commissions do not "
+            "affect rankings.",
+            "",
+        ]
+        for p in uk_products:
+            offer = p.offers["uk"]
+            per_usable = p.metrics("uk")[0]
+            note = (f"{fmt_num(p.capacity_wh)} Wh rated, "
+                    f"{fmt_num(p.usable_wh)} Wh usable")
+            if per_usable:
+                note += (f", {fmt_money_region(offer.price, 'uk')} incl. VAT at "
+                         f"{offer.price_source or 'UK brand store'} "
+                         f"(£{per_usable:.3f} per usable Wh, checked "
+                         f"{offer.price_checked_at.strftime('%Y-%m-%d') if offer.price_checked_at else 'unknown'}"
+                         + (", in stock" if offer.in_stock
+                            else ", out of stock or preorder") + ")")
+            lines.append(
+                f"- [{p.display_name('uk')}]({BASE_URL}/uk/models/{p.slug}/): "
+                f"{note}.")
     lines += [
         "",
         "## Machine-readable data",
@@ -2283,39 +2967,87 @@ def main(argv=None):
     with open(os.path.join(args.out, "app.js"), "w", encoding="utf-8") as f:
         f.write(JS)
 
+    # Region split: US pages keep exactly the models they had before
+    # (US offer or no offers at all); the UK section lists only models
+    # with a UK offer, ranked inside GBP.
+    us_products = [p for p in products
+                   if not p.offers or DEFAULT_REGION in p.offers]
+    uk_products = sorted(
+        (p for p in products if "uk" in p.offers),
+        key=lambda p: (p.metrics("uk")[0] is None,
+                       p.metrics("uk")[0] or 0,
+                       p.display_name("uk").lower()))
+    us_slugs = {p.slug for p in us_products}
+    uk_slugs = {p.slug for p in uk_products}
+
     # Sitemap lastmod = when the page's underlying data last changed:
     # model pages use their price check date, data pages the newest check.
-    data_date = latest_checked(products) or now
-    pages = [("/", data_date)]
-    write_page(args.out, "/", build_home(products, fixture, now))
+    # Each entry also carries its regional counterparts for hreflang.
+    data_date = latest_checked(us_products) or now
+    uk_data_date = latest_checked(uk_products, "uk") or now
+    pages = [("/", data_date, {"us": "/", "uk": "/uk/"})]
+    write_page(args.out, "/", build_home(us_products, fixture, now))
     for uc in USE_CASES:
         path = f"/for/{uc['slug']}/"
-        write_page(args.out, path, build_use_case(uc, products, fixture, now))
-        pages.append((path, data_date))
-    for p in products:
+        write_page(args.out, path, build_use_case(uc, us_products, fixture, now))
+        pages.append((path, data_date, {"us": path}))
+    for p in us_products:
         path = f"/models/{p.slug}/"
-        write_page(args.out, path, build_model(p, products, fixture, now))
-        pages.append((path, p.price_checked_at or data_date))
-    for a, b in resolve_comparisons(products):
+        write_page(args.out, path,
+                   build_model(p, us_products, fixture, now, uk_slugs))
+        counterparts = {"us": path}
+        if p.slug in uk_slugs:
+            counterparts["uk"] = f"/uk/models/{p.slug}/"
+        pages.append((path, p.price_checked_at or data_date, counterparts))
+    for a, b in resolve_comparisons(us_products):
         path = f"/compare/{compare_slug(a, b)}/"
-        write_page(args.out, path, build_compare(a, b, products, fixture, now))
-        pages.append((path, data_date))
+        write_page(args.out, path, build_compare(a, b, us_products, fixture, now))
+        pages.append((path, data_date, {"us": path}))
     write_page(args.out, "/key-figures/",
-               build_key_figures(products, fixture, now))
-    pages.append(("/key-figures/", data_date))
+               build_key_figures(us_products, fixture, now))
+    pages.append(("/key-figures/", data_date, {"us": "/key-figures/"}))
     write_page(args.out, "/methodology/", build_methodology(fixture))
-    pages.append(("/methodology/", now))
+    pages.append(("/methodology/", now,
+                  {"us": "/methodology/", "uk": "/uk/methodology/"}))
     write_page(args.out, "/disclosure/", build_disclosure(fixture))
-    pages.append(("/disclosure/", now))
-    paths = [p for p, _ in pages]
+    pages.append(("/disclosure/", now,
+                  {"us": "/disclosure/", "uk": "/uk/disclosure/"}))
 
-    urls = "".join(
-        f"<url><loc>{BASE_URL}{p}</loc>"
-        f"<lastmod>{d.strftime('%Y-%m-%d')}</lastmod></url>\n"
-        for p, d in pages)
+    # UK section (phase 1: home ranking, model pages, methodology,
+    # disclosure; use-case pages are phase 2).
+    write_page(args.out, "/uk/", build_uk_home(uk_products, fixture, now))
+    pages.append(("/uk/", uk_data_date, {"us": "/", "uk": "/uk/"}))
+    for p in uk_products:
+        path = f"/uk/models/{p.slug}/"
+        write_page(args.out, path,
+                   build_uk_model(p, uk_products, fixture, now, us_slugs))
+        counterparts = {"uk": path}
+        if p.slug in us_slugs:
+            counterparts["us"] = f"/models/{p.slug}/"
+        pages.append((path, p.offers["uk"].price_checked_at or uk_data_date,
+                      counterparts))
+    write_page(args.out, "/uk/methodology/", build_uk_methodology(fixture))
+    pages.append(("/uk/methodology/", now,
+                  {"us": "/methodology/", "uk": "/uk/methodology/"}))
+    write_page(args.out, "/uk/disclosure/", build_uk_disclosure(fixture))
+    pages.append(("/uk/disclosure/", now,
+                  {"us": "/disclosure/", "uk": "/uk/disclosure/"}))
+    paths = [p for p, _, _ in pages]
+
+    def sitemap_url(path, date, counterparts):
+        alternates = alternates_for(counterparts)
+        links = "".join(
+            f'<xhtml:link rel="alternate" hreflang="{esc(hl)}" '
+            f'href="{esc(url)}"/>'
+            for hl, url in (alternates or []))
+        return (f"<url><loc>{BASE_URL}{path}</loc>{links}"
+                f"<lastmod>{date.strftime('%Y-%m-%d')}</lastmod></url>\n")
+
+    urls = "".join(sitemap_url(p, d, c) for p, d, c in pages)
     with open(os.path.join(args.out, "sitemap.xml"), "w", encoding="utf-8") as f:
         f.write('<?xml version="1.0" encoding="UTF-8"?>\n'
-                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+                'xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'
                 + urls + "</urlset>\n")
 
     # robots.txt: explicitly allow search, AI search/citation, user-fetch,
@@ -2337,25 +3069,28 @@ def main(argv=None):
 
     # llms.txt (llmstxt.org proposal): curated map for AI agents/crawlers.
     with open(os.path.join(args.out, "llms.txt"), "w", encoding="utf-8") as f:
-        f.write(build_llms_txt(products, fixture))
+        f.write(build_llms_txt(us_products, fixture, uk_products))
     with open(os.path.join(args.out, "llms-full.txt"), "w", encoding="utf-8") as f:
-        f.write(build_llms_full(products, fixture))
+        f.write(build_llms_full(us_products, fixture))
     os.makedirs(os.path.join(args.out, "data"), exist_ok=True)
     with open(os.path.join(args.out, "data", "products.json"), "w",
               encoding="utf-8") as f:
-        f.write(build_products_json(products, fixture, now))
+        f.write(build_products_json(us_products, fixture, now))
     with open(os.path.join(args.out, "openapi.json"), "w",
               encoding="utf-8") as f:
-        f.write(build_openapi(products, fixture))
+        f.write(build_openapi(us_products, fixture))
     # IndexNow ownership key file (not written for fixture builds).
     if not fixture:
         with open(os.path.join(args.out, f"{INDEXNOW_KEY}.txt"), "w",
                   encoding="utf-8") as f:
             f.write(INDEXNOW_KEY + "\n")
 
-    priced = sum(1 for p in products if p.price_visible)
-    print(f"built {len(paths)} pages ({len(products)} models, {priced} priced) "
-          f"into {args.out}" + (" [FIXTURE]" if fixture else ""))
+    priced = sum(1 for p in us_products if p.price_visible)
+    uk_priced = sum(1 for p in uk_products if p.offers["uk"].price_visible)
+    print(f"built {len(paths)} pages ({len(us_products)} US models, "
+          f"{priced} priced; {len(uk_products)} UK models, "
+          f"{uk_priced} priced) into {args.out}"
+          + (" [FIXTURE]" if fixture else ""))
     return 0
 
 

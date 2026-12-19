@@ -36,6 +36,11 @@ python3 -m http.server 8000 --directory site
   (가정 명시, 서지 미달 제외, 목표시간 충족/미충족 분리)
 - `/models/<model_id>/` 모델 상세 (CSV 행마다 자동 생성)
 - `/methodology/`, `/disclosure/`
+- `/uk/` 영국 섹션 (2026-12-19 공개): `/uk/` 홈 랭킹(영국 오퍼 있는 모델만,
+  GBP·VAT 포함, £/사용가능Wh), `/uk/models/<model_id>/`, `/uk/methodology/`,
+  `/uk/disclosure/`. 용도 페이지는 2단계. 제휴 승인 전이라 링크는 `price_url`로
+  연결되고, 승인 후 해당 지역 행 `affiliate_url`만 채우면 자동 교체된다.
+  헤더 나라 탭 US | UK, hreflang은 대응 페이지가 있는 지역끼리만 상호 링크.
 - `/sitemap.xml`, `/robots.txt`, `/style.css`, `/app.js`
 
 ## 데이터 갱신 방법
